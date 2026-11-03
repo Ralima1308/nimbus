@@ -1,8 +1,8 @@
 # Nimbus
 
 A native prototype for the owner's own island app, the successor of a private
-Coucou build. Nothing in this repository comes from Coucou: no code, no
-names, no character, no icons, no sounds.
+Coucou build. Only some of Coucou's MIT-licensed code comes from it (see
+`THIRD_PARTY.md`): no names, no character, no icons, no sounds.
 
 The prototype answers one question before the big rebuild: how much memory
 and processor time does a native island cost, compared with the WebView2

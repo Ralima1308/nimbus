@@ -1,5 +1,5 @@
 [workspace]
-members = ["app"]
+members = ["app", "hook"]
 resolver = "3"
 
 [profile.release]

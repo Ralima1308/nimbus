@@ -1,0 +1,41 @@
+# Third-party code
+
+Nimbus takes some code from coucou-windows (github.com/Ralima1308/coucou-windows),
+the Windows build of Coucou by Louis Raillé, under the MIT licence below. Only
+code comes in: none of Coucou's names, its character, its icon or its sounds.
+Each file taken over says so in its first line.
+
+| Nimbus | Taken from coucou-windows | What changed |
+|---|---|---|
+| `hook/src/main.rs` | `hook/src/main.rs` | Claude Code, Codex and Gemini CLI only; no status line, no terminal context, no ancestors |
+| `hook/src/reply.rs` | `hook/src/reply.rs` | Claude Code, Codex and Gemini CLI only |
+| `hook/src/normalize.rs` | `hook/src/normalize.rs` | Gemini CLI's event names and session only |
+| `hook/src/win.rs` | `hook/src/win.rs` | rewritten with `windows-sys`; no ancestors |
+| `app/src/pipe.rs` | `src-tauri/src/pipe.rs` | a callback instead of Tauri's events; no session window, no recap; its own SID lookup with `windows-sys` |
+| `app/src/log.rs` | `src-tauri/src/log.rs` | its own folder; the local time read here |
+
+## MIT licence
+
+```
+MIT License
+
+Copyright (c) 2026 Louis Raillé
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

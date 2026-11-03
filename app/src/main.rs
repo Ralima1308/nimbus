@@ -2,7 +2,8 @@
 // natively with Slint, to measure what a native island costs. The orb shows
 // a state (still, idle, working, waiting); the pointer over the island opens
 // it with a spring. Outside the island the window lets every click through,
-// and it never takes the keyboard.
+// and it never takes the keyboard. Hook events come in from nimbus-hook over
+// the relay pipe (pipe.rs) and set the orb's state.
 //
 //   nimbus-proto.exe [--state still|idle|working|waiting] [--open] [--no-poll]
 //
@@ -25,9 +26,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE,
 };
 
+mod log;
+mod pipe;
+
 slint::include_modules!();
 
 const PANEL_W: f32 = 720.0;
+
+/// What the island does with a hook event until it has cards: the orb follows
+/// the turn, and a permission request is declined at once, so the agent asks in
+/// its terminal straight away.
+fn on_hook(ui: &Island, event: pipe::Event) {
+    let pipe::Event::Hook(payload) = event else { return };
+    match payload.get("hook_event_name").and_then(|v| v.as_str()).unwrap_or_default() {
+        "UserPromptSubmit" | "PreToolUse" => ui.set_state(OrbState::Working),
+        "Stop" | "SessionEnd" => ui.set_state(OrbState::Idle),
+        "PermissionRequest" => {
+            if let Some(id) = payload.get("request_id").and_then(|v| v.as_str()) {
+                pipe::decline(id);
+            }
+        }
+        _ => {}
+    }
+}
 
 fn arg_state(args: &[String]) -> OrbState {
     match args.iter().position(|a| a == "--state").and_then(|i| args.get(i + 1)).map(String::as_str) {
@@ -100,6 +121,12 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
+
+    // Each event goes from the pipe's thread to the UI thread.
+    let weak = island.as_weak();
+    pipe::start(move |event| {
+        let _ = weak.upgrade_in_event_loop(move |ui| on_hook(&ui, event));
+    });
 
     slint::run_event_loop()
 }
