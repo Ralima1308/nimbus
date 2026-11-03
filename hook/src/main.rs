@@ -1,10 +1,10 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): hook/src/main.rs, trimmed to Claude Code, Codex and Gemini.
+// Taken from coucou-windows (MIT, © 2026 Louis Raillé): hook/src/main.rs, trimmed to Claude Code, Codex and Antigravity CLI.
 
-//! nimbus-hook: the relay Claude Code, Codex and Gemini CLI run on each hook
-//! event.
+//! nimbus-hook: the relay Claude Code, Codex and Antigravity CLI run on each
+//! hook event.
 //!
-//! Reads the hook JSON on stdin, maps Gemini CLI's event names onto Claude
-//! Code's (normalize.rs), and hands it to Nimbus over the named pipe
+//! Reads the hook JSON on stdin, maps Antigravity's events and fields onto
+//! Claude Code's (normalize.rs), and hands it to Nimbus over the named pipe
 //! `\\.\pipe\nimbus-<sid>`.
 //!
 //! Hard rule: **never block the agent.**
@@ -18,7 +18,7 @@
 //!   island is the whole point. No answer means no decision, and the agent asks
 //!   in its terminal exactly as if Nimbus were not running.
 //!
-//! Usage: `nimbus-hook [--agent codex|gemini] [<EventName>]`. The event name is
+//! Usage: `nimbus-hook [--agent codex|antigravity] [<EventName>]`. The event name is
 //! also read from the JSON; `--agent` is absent for Claude Code.
 
 use std::io::{Read, Write};
@@ -151,7 +151,7 @@ fn prepare(raw: &[u8], args: &Args, env: &dyn Fn(&str) -> Option<String>, cwd: &
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| args.event.clone());
-    normalize::fields(map, env);
+    normalize::fields(map);
     let name = normalize::event(&raw_event).to_string();
     map.insert("hook_event_name".into(), Value::String(name.clone()));
 
@@ -319,7 +319,7 @@ mod tests {
     fn claude_desktop_sessions_are_tagged_and_an_explicit_agent_wins() {
         let desktop = env_of(&[("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")]);
         assert_eq!(agent_tag("", &desktop).as_deref(), Some("claude-desktop"));
-        assert_eq!(agent_tag("gemini", &desktop).as_deref(), Some("gemini"));
+        assert_eq!(agent_tag("antigravity", &desktop).as_deref(), Some("antigravity"));
         assert_eq!(agent_tag("", &env_of(&[("CLAUDE_CODE_ENTRYPOINT", "cli")])), None);
         assert_eq!(agent_tag("", &env_of(&[])), None);
     }
@@ -344,24 +344,25 @@ mod tests {
 
     #[test]
     fn an_agents_event_is_tagged_and_renamed() {
-        // Gemini CLI: its own name in the payload, ours on the command line.
+        // Antigravity CLI: its own name in the payload, its tool in toolCall.
         let (v, ev) = run(
-            r#"{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"ls"}}"#,
-            "gemini",
-            "PreToolUse",
+            r#"{"hook_event_name":"PreInvocation","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}"#,
+            "antigravity",
+            "",
         );
-        assert_eq!(ev.name, "PreToolUse");
-        assert_eq!(v["hook_event_name"], "PreToolUse");
-        assert_eq!(v["nimbus_agent"], "gemini");
+        assert_eq!(ev.name, "UserPromptSubmit");
+        assert_eq!(v["hook_event_name"], "UserPromptSubmit");
+        assert_eq!(v["nimbus_agent"], "antigravity");
+        assert_eq!(v["tool_name"], "run_command");
         assert_eq!(v["tool_input"]["command"], "ls");
         assert_eq!(v["cwd"], "/home/me/here");
 
         // No event name in the payload: the command line's is used.
-        let (_, ev) = run(r#"{"tool_name":"run_shell_command"}"#, "gemini", "Stop");
+        let (_, ev) = run(r#"{"toolCall":{"name":"run_command"}}"#, "antigravity", "Stop");
         assert_eq!(ev.name, "Stop");
 
         // A finished tool's output is left behind.
-        let (v, ev) = run(r#"{"hook_event_name":"AfterTool","tool_response":{"llmContent":"huge"}}"#, "gemini", "");
+        let (v, ev) = run(r#"{"hook_event_name":"PostInvocation","tool_response":{"llmContent":"huge"}}"#, "antigravity", "");
         assert_eq!(ev.name, "PostToolUse");
         assert!(v.get("tool_response").is_none());
 
@@ -386,7 +387,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_read_is_not_forwarded() {
-        let args = Args { agent: "gemini".into(), event: "BeforeTool".into() };
+        let args = Args { agent: "antigravity".into(), event: "PreToolUse".into() };
         for raw in ["", "not json", "[1,2]"] {
             assert!(prepare(raw.as_bytes(), &args, &|_| None, "/").is_none());
         }
@@ -403,13 +404,12 @@ mod tests {
         let raw = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{{"old_string":"{big}","new_string":"a"}}}}"#);
         let (v, _) = run(&raw, "", "");
         assert_eq!(v["tool_input"]["old_string"].as_str().unwrap().len(), big.len());
-        // The same edit before it happens, or Gemini's event renamed onto
-        // PreToolUse: the ordinary cap.
+        // The same edit before it happens, or Antigravity's: the ordinary cap.
         let raw = format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"old_string":"{big}"}}}}"#);
         let (v, _) = run(&raw, "", "");
         assert!(v["tool_input"]["old_string"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4);
-        let raw = format!(r#"{{"hook_event_name":"BeforeTool","tool_name":"Edit","tool_input":{{"content":"{big}"}}}}"#);
-        let (v, ev) = run(&raw, "gemini", "");
+        let raw = format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"content":"{big}"}}}}"#);
+        let (v, ev) = run(&raw, "antigravity", "");
         assert_eq!(ev.name, "PreToolUse");
         assert!(v["tool_input"]["content"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4);
     }

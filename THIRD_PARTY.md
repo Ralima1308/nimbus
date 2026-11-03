@@ -7,9 +7,9 @@ Each file taken over says so in its first line.
 
 | Nimbus | Taken from coucou-windows | What changed |
 |---|---|---|
-| `hook/src/main.rs` | `hook/src/main.rs` | Claude Code, Codex and Gemini CLI only; no status line, no terminal context, no ancestors |
-| `hook/src/reply.rs` | `hook/src/reply.rs` | Claude Code, Codex and Gemini CLI only |
-| `hook/src/normalize.rs` | `hook/src/normalize.rs` | Gemini CLI's event names and session only |
+| `hook/src/main.rs` | `hook/src/main.rs` | Claude Code, Codex and Antigravity CLI only; no status line, no terminal context, no ancestors |
+| `hook/src/reply.rs` | `hook/src/reply.rs` | Claude Code, Codex and Antigravity CLI only |
+| `hook/src/normalize.rs` | `hook/src/normalize.rs` | Antigravity CLI's events, tool, session and folder only |
 | `hook/src/win.rs` | `hook/src/win.rs` | rewritten with `windows-sys`; no ancestors |
 | `app/src/pipe.rs` | `src-tauri/src/pipe.rs` | a callback instead of Tauri's events; no session window, no recap; its own SID lookup with `windows-sys` |
 | `app/src/log.rs` | `src-tauri/src/log.rs` | its own folder; the local time read here |
