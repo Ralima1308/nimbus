@@ -55,7 +55,7 @@ default. The laptop's numbers are still to come.
 
 ```
 cargo build --release
-target\release\nimbus-proto.exe [--state still|idle|working|waiting] [--open] [--no-poll]
+target\release\nimbus.exe [--state still|idle|working|waiting] [--open] [--no-poll]
 ```
 
 - **Renderer:** skia-software unless `SLINT_BACKEND` names another one (for example `winit-femtovg`).

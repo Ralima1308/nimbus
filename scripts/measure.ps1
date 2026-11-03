@@ -12,7 +12,7 @@ param(
   [string[]]$Renderers = @("skia-software", "software", "femtovg")
 )
 
-$exe = Join-Path $PSScriptRoot "..\target\release\nimbus-proto.exe"
+$exe = Join-Path $PSScriptRoot "..\target\release\nimbus.exe"
 if (-not (Test-Path $exe)) { throw "Build first: cargo build --release" }
 $cores = [Environment]::ProcessorCount
 
