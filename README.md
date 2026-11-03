@@ -39,6 +39,18 @@ shows the compact island and a still orb.
 
 ```
 cargo build --release
-set SLINT_BACKEND=winit-skia-software
-target\release\nimbus-proto.exe
+target\release\nimbus-proto.exe [--state still|idle|working|waiting] [--open] [--no-poll]
 ```
+
+- **Renderer:** skia-software unless `SLINT_BACKEND` names another one (for example `winit-femtovg`).
+- **Opening:** the island opens while the pointer is over it. `--open` keeps it open.
+- **Clicks:** outside the island they go through to the window below, and the island never takes the keyboard.
+- **`--no-poll`:** turns off the 30-per-second pointer check, to measure what that check costs.
+
+## Measuring
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\measure.ps1
+```
+
+Each renderer runs each state for 20 s, and a running Coucou is measured the same way. The table is written to `measurements\<computer>.md`. Run it on the PC and on the laptop, with nothing heavy running, since the windows show up at the top of the screen while it runs.
