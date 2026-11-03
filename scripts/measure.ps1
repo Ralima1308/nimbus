@@ -32,7 +32,8 @@ function Sample([int[]]$ids) {
 }
 
 # Memory at the end; processor time over the whole window, as % of one core.
-function Measure([int[]]$ids) {
+# Not called Measure: that name is the alias of Measure-Object, and an alias wins.
+function Measure-Window([int[]]$ids) {
   $a = Sample $ids
   Start-Sleep -Seconds $Seconds
   $b = Sample $ids
@@ -55,7 +56,7 @@ foreach ($renderer in $Renderers) {
   foreach ($run in $runs) {
     $p = Start-Process -FilePath $exe -ArgumentList $run.args -PassThru
     Start-Sleep -Seconds 3
-    $m = Measure @($p.Id)
+    $m = Measure-Window @($p.Id)
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
     $rows += [pscustomobject]@{ What = "Nimbus $renderer"; State = $run.label; MemMB = $m.MemMB; Core = $m.Core; Total = $m.Total }
     Write-Host ("{0,-24} {1,-24} {2,7} MB {3,6} % core" -f "Nimbus $renderer", $run.label, $m.MemMB, $m.Core)
@@ -73,7 +74,7 @@ if ($coucou) {
     $more = $all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }
     $ids += $more
   } while ($more)
-  $m = Measure $ids
+  $m = Measure-Window $ids
   $rows += [pscustomobject]@{ What = "Coucou ($($ids.Count) processes)"; State = "as it runs"; MemMB = $m.MemMB; Core = $m.Core; Total = $m.Total }
   Write-Host ("{0,-24} {1,-24} {2,7} MB {3,6} % core" -f "Coucou", "as it runs", $m.MemMB, $m.Core)
 }
@@ -91,5 +92,5 @@ $lines += $rows | ForEach-Object { "| $($_.What) | $($_.State) | $($_.MemMB) MB 
 $dir = Join-Path $PSScriptRoot "..\measurements"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $file = Join-Path $dir "$env:COMPUTERNAME.md"
-$lines | Set-Content -Encoding utf8 $file
+[IO.File]::WriteAllLines($file, [string[]]$lines)
 "Saved to $file"

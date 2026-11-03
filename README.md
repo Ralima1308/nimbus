@@ -35,6 +35,22 @@ shows the compact island and a still orb.
 | `winit-femtovg` (OpenGL) | yes | ≈ 53 MB | 0 % |
 | `winit-skia` (OpenGL) | no: a black box | – | – |
 
+Step 2: the full prototype (orb states, spring, pointer check), measured on
+the PC with `scripts\measure.ps1`. All rows: `measurements\ELIAS-PC.md`.
+
+| | Memory | Processor, still | Processor, animating |
+|---|---|---|---|
+| skia-software | ≈ 6 MB (7 MB open) | ≈ 0.1 % of a core | ≈ 2.3–2.7 % of a core |
+| software | ≈ 5 MB | ≈ 0.3 % | ≈ 2–5 % |
+| femtovg (OpenGL) | ≈ 105–114 MB | ≈ 0.2 % | ≈ 12 % |
+| Coucou today | ≈ 161 MB (9 processes) | ≈ 0.1 % | ≈ 10 % while Mochi dances |
+
+The 30-per-second pointer check costs next to nothing (0.08 % against 0 %).
+Drawing on the processor beats drawing through OpenGL here: the OpenGL path
+takes 20 times the memory and five times the processor time for the same
+island. skia-software also draws the round shapes correctly, so it is the
+default. The laptop's numbers are still to come.
+
 ## Running
 
 ```
