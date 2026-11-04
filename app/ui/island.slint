@@ -115,6 +115,67 @@ component Orb inherits Rectangle {
     }
 }
 
+export enum CardKind { none, approval, question }
+
+// One option of the question on screen.
+export struct Answer {
+    label: string,
+    picked: bool,
+}
+
+// A round button. Cancelling and stepping aside stay grey and pale; the real
+// action wears its colour (the cards board on the mockup canvas).
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: #26292f;
+    in property <color> ink: #f5f6f8;
+    in property <bool> strong;
+    in property <bool> ticked;
+    in property <bool> enabled: true;
+    in property <length> size: 12.5px;
+    callback clicked;
+
+    height: 28px;
+    // As wide as its text: only the gap in a row of pills takes the room left.
+    horizontal-stretch: 0;
+    border-radius: 14px;
+    background: touch.has-hover && root.enabled && root.fill.alpha > 0 ? root.fill.brighter(0.18) : root.fill;
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: root.ticked ? 10px : 14px;
+        padding-right: root.ticked ? 12px : 14px;
+        spacing: 6px;
+        if root.ticked : Path {
+            width: 10px;
+            height: 10px;
+            y: (28px - 10px) / 2;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            fill: transparent;
+            stroke: #3b9eff;
+            stroke-width: 1.6px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            MoveTo { x: 2; y: 5.2; }
+            LineTo { x: 4.1; y: 7.3; }
+            LineTo { x: 8; y: 3; }
+        }
+        Text {
+            text: root.text;
+            color: touch.has-hover && root.enabled && root.fill.alpha == 0 ? root.ink.brighter(0.4) : root.ink;
+            font-size: root.size;
+            font-weight: root.strong ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component Island inherits Window {
     no-frame: true;
     always-on-top: true;
@@ -127,6 +188,23 @@ export component Island inherits Window {
     in property <bool> open: false;
     // Hidden, the island slides up out of the screen.
     in property <bool> shown: true;
+
+    // The card: who asks, what, and the answers to pick from.
+    in property <CardKind> card: CardKind.none;
+    in property <string> who;
+    in property <string> heading;
+    in property <string> detail;
+    in property <[Answer]> answers;
+    in property <bool> multi;
+    callback allow();
+    callback deny();
+    callback later();
+    callback terminal();
+    callback pick(int);
+    callback done();
+
+    // Something is ticked in a pick-several question.
+    in property <bool> any-picked;
 
     // The island grows with a little overshoot and folds the same way.
     property <length> island-w: root.open ? 640px : 288px;
@@ -161,8 +239,8 @@ export component Island inherits Window {
             animate opacity { duration: 150ms; }
         }
 
-        // Open: one card, as a permission request would look.
-        Rectangle {
+        // Open: the card waiting for an answer.
+        if root.card != CardKind.none : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -175,25 +253,108 @@ export component Island inherits Window {
             Text {
                 x: 100px;
                 y: 20px;
-                text: "Claude Code · nimbus";
+                width: parent.width - 144px;
+                text: root.who;
                 color: #8e939c;
                 font-size: 11.5px;
+                overflow: elide;
             }
             Text {
                 x: 100px;
                 y: 38px;
-                text: "Darf Claude das ausführen?";
+                width: parent.width - 144px;
+                text: root.heading;
                 color: #f5f6f8;
                 font-size: 15px;
                 font-weight: 600;
+                overflow: elide;
             }
-            Text {
+            if root.card == CardKind.approval : Text {
                 x: 100px;
                 y: 62px;
-                text: "npm test --workspace";
+                width: parent.width - 118px;
+                text: root.detail;
                 color: #9398a1;
                 font-size: 12px;
                 font-family: "Cascadia Mono";
+                overflow: elide;
+            }
+
+            // "Später": folds the island, nothing is answered.
+            later := TouchArea {
+                x: parent.width - 34px;
+                y: 12px;
+                width: 22px;
+                height: 22px;
+                clicked => { root.later(); }
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    fill: transparent;
+                    stroke: later.has-hover ? #c9ccd2 : #6b7079;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    MoveTo { x: 2; y: 6.5; }
+                    LineTo { x: 5; y: 3.5; }
+                    LineTo { x: 8; y: 6.5; }
+                }
+            }
+
+            if root.card == CardKind.approval : HorizontalLayout {
+                x: 100px;
+                y: parent.height - 18px - 28px;
+                width: parent.width - 118px;
+                height: 28px;
+                alignment: end;
+                spacing: 8px;
+                Pill {
+                    text: "Ablehnen";
+                    fill: #1d1f23;
+                    ink: #c9ccd2;
+                    clicked => { root.deny(); }
+                }
+                Pill {
+                    text: "Erlauben";
+                    fill: #3b9eff;
+                    ink: #0b0c0e;
+                    strong: true;
+                    clicked => { root.allow(); }
+                }
+            }
+
+            if root.card == CardKind.question : HorizontalLayout {
+                x: 100px;
+                y: parent.height - 18px - 28px;
+                width: parent.width - 118px;
+                height: 28px;
+                spacing: 8px;
+                for answer[i] in root.answers : Pill {
+                    text: answer.label;
+                    fill: answer.picked ? #16314d : #26292f;
+                    ink: answer.picked ? #cfe6ff : #f5f6f8;
+                    ticked: answer.picked;
+                    clicked => { root.pick(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Pill {
+                    text: "Im Terminal";
+                    fill: transparent;
+                    ink: #858a93;
+                    size: 12px;
+                    clicked => { root.terminal(); }
+                }
+                if root.multi : Pill {
+                    property <bool> ready: root.any-picked;
+                    text: "Fertig";
+                    fill: self.ready ? #3b9eff : #26292f;
+                    ink: self.ready ? #0b0c0e : #6b7079;
+                    strong: true;
+                    enabled: self.ready;
+                    clicked => { root.done(); }
+                }
             }
         }
 

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use slint::winit_030::winit::platform::windows::WindowExtWindows;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, PhysicalPosition, Timer, TimerMode};
+use slint::{ComponentHandle, ModelRc, PhysicalPosition, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SM_CXSCREEN,
@@ -59,6 +59,7 @@ fn apply(ui: &Island) {
     }));
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
+    MODEL.with_borrow(|m| show_card(ui, m.card()));
     WAKE.with(|t| match due {
         Some(at) => {
             let weak = ui.as_weak();
@@ -72,18 +73,100 @@ fn apply(ui: &Island) {
     });
 }
 
-/// A hook event goes to the model. Until the island has cards, a permission
-/// request is declined at once, so the agent asks in its terminal straight away.
-fn on_hook(ui: &Island, event: pipe::Event) {
-    let pipe::Event::Hook(payload) = event else { return };
-    if payload.get("hook_event_name").and_then(|v| v.as_str()) == Some("PermissionRequest") {
-        if let Some(id) = payload.get("request_id").and_then(|v| v.as_str()) {
-            pipe::decline(id);
-        }
+/// The card's lines and answers, as the cards board on the mockup canvas has them.
+fn show_card(ui: &Island, card: Option<&state::Card>) {
+    let Some(card) = card else {
+        ui.set_card(CardKind::None);
         return;
+    };
+    let from = format!("{} · {}", card.agent, card.project);
+    match &card.ask {
+        state::Ask::Approval(target) => {
+            let asker = if card.agent == "Codex" { "Codex" } else { "Claude" };
+            ui.set_card(CardKind::Approval);
+            ui.set_who(from.into());
+            ui.set_heading(format!("Darf {asker} das ausführen?").into());
+            ui.set_detail(target.as_str().into());
+        }
+        state::Ask::Questions { list, index, picked, .. } => {
+            let question = &list[*index];
+            let mut who = format!("{from} · fragt");
+            if list.len() > 1 {
+                who += &format!(" ({} von {})", index + 1, list.len());
+            }
+            if question.multi {
+                who += " · mehrere möglich";
+            }
+            let answers: Vec<Answer> = question
+                .options
+                .iter()
+                .zip(picked)
+                .map(|(label, on)| Answer { label: label.as_str().into(), picked: *on })
+                .collect();
+            ui.set_card(CardKind::Question);
+            ui.set_who(who.into());
+            ui.set_heading(question.text.as_str().into());
+            ui.set_answers(ModelRc::new(VecModel::from(answers)));
+            ui.set_multi(question.multi);
+            ui.set_any_picked(picked.iter().any(|on| *on));
+        }
     }
-    MODEL.with_borrow_mut(|m| m.on_hook(&payload, Instant::now()));
+}
+
+/// Tells the relay pipe what the island decided.
+fn send(replies: Vec<state::Reply>) {
+    for reply in replies {
+        match reply {
+            state::Reply::Ack(id) => pipe::acknowledge(&id),
+            state::Reply::Decline(id) => pipe::decline(&id),
+            state::Reply::Decide(id, decision) => pipe::answer(&id, decision),
+            state::Reply::Answer(id, answers) => pipe::answer_question(&id, &answers),
+        }
+    }
+}
+
+/// Runs one change on the model, shows it, then tells the relay: a card is on
+/// screen before its request is acknowledged.
+fn act(ui: &Island, change: impl FnOnce(&mut state::Model, Instant) -> Vec<state::Reply>) {
+    let replies = MODEL.with_borrow_mut(|m| change(m, Instant::now()));
     apply(ui);
+    send(replies);
+}
+
+fn on_hook(ui: &Island, event: pipe::Event) {
+    match event {
+        pipe::Event::Hook(payload) => act(ui, |m, now| m.on_hook(&payload, now)),
+        pipe::Event::ApprovalGone(id) => act(ui, |m, now| {
+            m.approval_gone(&id, now);
+            vec![]
+        }),
+    }
+}
+
+/// The card's buttons, each run on the model.
+fn wire_card(ui: &Island) {
+    fn on(ui: &Island, change: fn(&mut state::Model, Instant) -> Vec<state::Reply>) -> impl Fn() + 'static {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                act(&ui, change);
+            }
+        }
+    }
+    ui.on_allow(on(ui, |m, now| m.decide(true, now)));
+    ui.on_deny(on(ui, |m, now| m.decide(false, now)));
+    ui.on_done(on(ui, |m, now| m.done(now)));
+    ui.on_terminal(on(ui, |m, now| m.to_terminal(now)));
+    ui.on_later(on(ui, |m, _| {
+        m.later();
+        vec![]
+    }));
+    let weak = ui.as_weak();
+    ui.on_pick(move |option| {
+        if let Some(ui) = weak.upgrade() {
+            act(&ui, |m, now| m.pick(option as usize, now));
+        }
+    });
 }
 
 fn arg_state(args: &[String]) -> Option<OrbState> {
@@ -110,6 +193,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if pinned_open {
         MODEL.with_borrow_mut(|m| m.mouse_entered());
     }
+    wire_card(&island);
     apply(&island);
     island.show()?;
 

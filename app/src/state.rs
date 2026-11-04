@@ -2,7 +2,8 @@
 // is hidden, folded or open. The rules follow coucou-windows' src/island/hooks.ts
 // (events per session) and src/island/fsm.ts (hidden, compact, open), cut to
 // what Nimbus has: one orb instead of a pill per agent, no greeting, and hover
-// opens the island all the way.
+// opens the island all the way. The card waiting for an answer follows
+// hooks.ts (PermissionRequest), island.ts and views.ts (the buttons).
 //
 // Time comes in as an `Instant` with every call, so the tests can move the
 // clock. Nothing here starts a timer: `next_deadline` says when `tick` is due,
@@ -17,6 +18,111 @@ use serde_json::Value;
 pub const FINISHED_FOR: Duration = Duration::from_millis(5200);
 /// How long the folded island stays before it hides (fsm.ts petitToHiddenDelay).
 pub const HIDE_AFTER: Duration = Duration::from_secs(60);
+/// A card comes up under a pointer that was busy with something else: clicks
+/// in this first moment are not meant for it (views.ts CLICK_GUARD_MS).
+pub const CLICK_GUARD: Duration = Duration::from_millis(600);
+
+/// Agents whose permission requests the relay waits on (hook/src/reply.rs
+/// `takes_decisions`; Claude's desktop app runs the same hooks as Claude Code).
+const DECIDING_AGENTS: [&str; 3] = ["", "claude-desktop", "codex"];
+/// Only Claude Code takes a question's answers from the island.
+const ASKING_AGENTS: [&str; 2] = ["", "claude-desktop"];
+/// Events after which a waiting request of the same session is moot (hooks.ts TURN_OVER).
+const TURN_OVER: [&str; 5] = ["Stop", "StopFailure", "UserPromptSubmit", "SessionEnd", "Interrupt"];
+/// The fields that say what a permission authorises, most specific first
+/// (hooks.ts APPROVAL_FIELDS).
+const APPROVAL_FIELDS: [&str; 7] = ["command", "file_path", "path", "url", "query", "pattern", "prompt"];
+
+/// What main.rs tells the relay pipe.
+#[derive(Debug, PartialEq)]
+pub enum Reply {
+    /// The card is on screen.
+    Ack(String),
+    /// Nobody answers it here: the terminal asks.
+    Decline(String),
+    /// Allow or Deny was clicked: `allow` or `deny`.
+    Decide(String, &'static str),
+    /// Each question's text with the picked label, or labels for a pick-several one.
+    Answer(String, HashMap<String, Value>),
+}
+
+/// One question of an AskUserQuestion call.
+#[derive(Debug)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+    pub multi: bool,
+}
+
+pub enum Ask {
+    /// What Allow authorises: the tool and its command, path or URL.
+    Approval(String),
+    Questions {
+        list: Vec<Question>,
+        /// The question on screen.
+        index: usize,
+        answers: HashMap<String, Value>,
+        /// What is ticked in a pick-several question.
+        picked: Vec<bool>,
+    },
+}
+
+/// The card on screen, or folded away and still waiting.
+pub struct Card {
+    request_id: String,
+    key: (String, String),
+    /// "Claude Code", "Claude" or "Codex".
+    pub agent: &'static str,
+    pub project: String,
+    pub ask: Ask,
+    /// Since when the current question or request is on screen.
+    shown_at: Instant,
+    /// "Später": folded without an answer.
+    folded: bool,
+}
+
+fn agent_name(tag: &str) -> &'static str {
+    match tag {
+        "claude-desktop" => "Claude",
+        "codex" => "Codex",
+        _ => "Claude Code",
+    }
+}
+
+fn project_name(cwd: &str) -> String {
+    let name = cwd.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
+    if name.is_empty() { "Session".to_string() } else { name.to_string() }
+}
+
+fn approval_target(tool: &str, input: &Value) -> String {
+    APPROVAL_FIELDS
+        .iter()
+        .find_map(|f| input.get(f).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()))
+        .map_or_else(|| tool.to_string(), |v| format!("{tool} · {v}"))
+}
+
+/// The questions of an AskUserQuestion call, if the island can show every one
+/// of them with options to pick (hooks.ts askedQuestions).
+fn asked_questions(input: &Value) -> Option<Vec<Question>> {
+    let mut list = Vec::new();
+    for raw in input.get("questions")?.as_array()? {
+        let text = raw.get("question").and_then(Value::as_str).unwrap_or_default();
+        let options: Vec<String> = raw
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get("label").and_then(Value::as_str).filter(|l| !l.is_empty()).map(String::from))
+            .collect();
+        // A question the relay cut short would be answered under the wrong text.
+        if text.is_empty() || text.ends_with('…') || options.len() < 2 {
+            return None;
+        }
+        let multi = raw.get("multiSelect").and_then(Value::as_bool).unwrap_or(false);
+        list.push(Question { text: text.to_string(), options, multi });
+    }
+    (!list.is_empty()).then_some(list)
+}
 
 /// What the orb shows. Coucou's thinking counts as working; its question,
 /// approval and rate limit count as waiting.
@@ -62,6 +168,10 @@ pub struct Model {
     view: View,
     /// When the folded island hides.
     hide_at: Option<Instant>,
+    /// The pointer is over the island.
+    hovered: bool,
+    /// One card, one request: a second request goes back to its terminal.
+    card: Option<Card>,
 }
 
 impl Model {
@@ -69,7 +179,7 @@ impl Model {
     /// greeting, it hides only after the pointer has left it or an event has
     /// brought it back.
     pub fn new() -> Self {
-        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None }
+        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None }
     }
 
     pub fn orb(&self) -> Orb {
@@ -78,6 +188,10 @@ impl Model {
 
     pub fn view(&self) -> View {
         self.view
+    }
+
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
     }
 
     /// The next moment `tick` has something to do, if any.
@@ -102,12 +216,25 @@ impl Model {
 
     /// Over the island, hidden or folded, it opens all the way.
     pub fn mouse_entered(&mut self) {
+        self.hovered = true;
         self.hide_at = None;
         self.view = View::Open;
     }
 
-    /// The island folds the moment the pointer leaves, and hides a minute later.
+    /// The island folds the moment the pointer leaves, and hides a minute
+    /// later. A card waiting for an answer keeps it open; one folded away with
+    /// "Später" folds it again and keeps it on screen.
     pub fn mouse_left(&mut self, now: Instant) {
+        self.hovered = false;
+        match &self.card {
+            Some(card) if !card.folded => {}
+            Some(_) => self.view = View::Compact,
+            None => self.fold(now),
+        }
+    }
+
+    /// Folded, hidden a minute later. A hidden island stays hidden.
+    fn fold(&mut self, now: Instant) {
         if self.view == View::Hidden {
             return;
         }
@@ -125,21 +252,148 @@ impl Model {
         self.hide_at = Some(now + HIDE_AFTER);
     }
 
-    /// One hook event, as the relay forwards it.
-    pub fn on_hook(&mut self, payload: &Value, now: Instant) {
+    /// The card goes: its session carries on, and the island folds unless the
+    /// pointer is on it.
+    fn end_card(&mut self, now: Instant) {
+        let Some(card) = self.card.take() else { return };
+        if let Some(s) = self.sessions.get_mut(&card.key) {
+            s.orb = Orb::Working;
+            s.idle_at = None;
+        }
+        if !self.hovered {
+            self.fold(now);
+        }
+    }
+
+    /// The relay stopped waiting on this request: the card would answer nothing.
+    pub fn approval_gone(&mut self, request_id: &str, now: Instant) {
+        if self.card.as_ref().is_some_and(|c| c.request_id == request_id) {
+            self.end_card(now);
+        }
+    }
+
+    /// Clicks in the card's first moment are dropped. Returns the card if a
+    /// click may act on it.
+    fn clickable(&mut self, now: Instant) -> Option<&mut Card> {
+        self.card.as_mut().filter(|c| now.saturating_duration_since(c.shown_at) >= CLICK_GUARD)
+    }
+
+    /// Allow (`true`) or Deny on a permission card.
+    pub fn decide(&mut self, allow: bool, now: Instant) -> Vec<Reply> {
+        let Some(card) = self.clickable(now) else { return vec![] };
+        if !matches!(card.ask, Ask::Approval(_)) {
+            return vec![];
+        }
+        let reply = Reply::Decide(card.request_id.clone(), if allow { "allow" } else { "deny" });
+        self.end_card(now);
+        vec![reply]
+    }
+
+    /// An option of the question on screen. In a pick-one question it is the
+    /// answer; in a pick-several one it is ticked or unticked.
+    pub fn pick(&mut self, option: usize, now: Instant) -> Vec<Reply> {
+        let Some(card) = self.clickable(now) else { return vec![] };
+        let Ask::Questions { list, index, picked, .. } = &mut card.ask else { return vec![] };
+        let question = &list[*index];
+        let Some(label) = question.options.get(option).cloned() else { return vec![] };
+        if question.multi {
+            picked[option] = !picked[option];
+            return vec![];
+        }
+        self.answer(Value::String(label), now)
+    }
+
+    /// "Fertig" of a pick-several question: what is ticked is the answer.
+    pub fn done(&mut self, now: Instant) -> Vec<Reply> {
+        let Some(card) = self.clickable(now) else { return vec![] };
+        let Ask::Questions { list, index, picked, .. } = &card.ask else { return vec![] };
+        let question = &list[*index];
+        let chosen: Vec<Value> = question
+            .options
+            .iter()
+            .zip(picked)
+            .filter(|(_, on)| **on)
+            .map(|(label, _)| Value::String(label.clone()))
+            .collect();
+        if !question.multi || chosen.is_empty() {
+            return vec![];
+        }
+        self.answer(Value::Array(chosen), now)
+    }
+
+    /// Records the answer to the question on screen, then shows the next one,
+    /// or sends them all after the last.
+    fn answer(&mut self, answer: Value, now: Instant) -> Vec<Reply> {
+        let Some(card) = self.card.as_mut() else { return vec![] };
+        let Ask::Questions { list, index, answers, picked } = &mut card.ask else { return vec![] };
+        answers.insert(list[*index].text.clone(), answer);
+        *index += 1;
+        if *index < list.len() {
+            *picked = vec![false; list[*index].options.len()];
+            card.shown_at = now;
+            return vec![];
+        }
+        let reply = Reply::Answer(card.request_id.clone(), std::mem::take(answers));
+        self.end_card(now);
+        vec![reply]
+    }
+
+    /// "Im Terminal": the request goes back to the terminal at once.
+    pub fn to_terminal(&mut self, now: Instant) -> Vec<Reply> {
+        let Some(card) = &self.card else { return vec![] };
+        let reply = Reply::Decline(card.request_id.clone());
+        self.end_card(now);
+        vec![reply]
+    }
+
+    /// "Später": the island folds, the request keeps waiting, and the island
+    /// stays on screen until it is answered.
+    pub fn later(&mut self) {
+        let Some(card) = self.card.as_mut() else { return };
+        card.folded = true;
+        self.view = View::Compact;
+        self.hide_at = None;
+    }
+
+    /// One hook event, as the relay forwards it, and what to tell the relay.
+    pub fn on_hook(&mut self, payload: &Value, now: Instant) -> Vec<Reply> {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
-        let key = (text("nimbus_agent").to_string(), text("session_id").to_string());
+        let tag = text("nimbus_agent");
+        let key = (tag.to_string(), text("session_id").to_string());
+        let name = text("hook_event_name");
+        let mut replies = Vec::new();
+
+        // The turn that asked is over (answered in the terminal, interrupted,
+        // a new prompt), so the card would be lying: it goes, and the relay is
+        // released without a decision.
+        if TURN_OVER.contains(&name) && self.card.as_ref().is_some_and(|c| c.key == key) {
+            let card = self.card.as_ref().unwrap();
+            replies.push(Reply::Decline(card.request_id.clone()));
+            self.end_card(now);
+        }
+        // The question was answered in the terminal.
+        if name == "PostToolUse"
+            && text("tool_name") == "AskUserQuestion"
+            && self.card.as_ref().is_some_and(|c| c.key == key && matches!(c.ask, Ask::Questions { .. }))
+        {
+            self.end_card(now);
+        }
+
+        if name == "PermissionRequest" {
+            replies.extend(self.permission_request(payload, key, now));
+            return replies;
+        }
+
         // The events that start or carry on a turn make the session if it is
         // new; the others only change a session that is already there.
-        let starts = matches!(text("hook_event_name"), "SessionStart" | "UserPromptSubmit" | "PreToolUse");
-        if starts {
+        if matches!(name, "SessionStart" | "UserPromptSubmit" | "PreToolUse") {
             self.sessions.entry(key.clone()).or_insert(Session { orb: Orb::Idle, idle_at: None });
         }
-        let Some(session) = self.sessions.get_mut(&key) else { return };
+        let Some(session) = self.sessions.get_mut(&key) else { return replies };
 
         // The orb's new state for this session, and whether a hidden island
         // comes back for it.
-        let (orb, reveals) = match text("hook_event_name") {
+        let (orb, reveals) = match name {
             "SessionStart" => (None, true),
             "UserPromptSubmit" | "PreToolUse" => (Some(Orb::Working), true),
             "PostToolUse" | "PostToolUseFailure" => (Some(Orb::Working), false),
@@ -154,7 +408,7 @@ impl Model {
             "Interrupt" => (Some(Orb::Idle), false),
             "SessionEnd" => {
                 self.sessions.remove(&key);
-                return;
+                return replies;
             }
             _ => (None, false),
         };
@@ -165,6 +419,46 @@ impl Model {
         if reveals {
             self.reveal(now);
         }
+        replies
+    }
+
+    /// A permission request: its card comes up over whatever is open, or the
+    /// request goes straight back to the terminal.
+    fn permission_request(&mut self, payload: &Value, key: (String, String), now: Instant) -> Vec<Reply> {
+        let Some(id) = payload.get("request_id").and_then(Value::as_str) else { return vec![] };
+        // An agent the relay does not wait on, or a second request while a
+        // card is up: a card would leave someone looking at a request nobody
+        // can answer.
+        if !DECIDING_AGENTS.contains(&key.0.as_str()) || self.card.as_ref().is_some_and(|c| c.request_id != id) {
+            return vec![Reply::Decline(id.to_string())];
+        }
+        let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("Tool");
+        let input = payload.get("tool_input").unwrap_or(&Value::Null);
+        let questions = (tool == "AskUserQuestion" && ASKING_AGENTS.contains(&key.0.as_str()))
+            .then(|| asked_questions(input))
+            .flatten();
+        let ask = match questions {
+            Some(list) => {
+                let picked = vec![false; list[0].options.len()];
+                Ask::Questions { list, index: 0, answers: HashMap::new(), picked }
+            }
+            None => Ask::Approval(approval_target(tool, input)),
+        };
+        let session = self.sessions.entry(key.clone()).or_insert(Session { orb: Orb::Idle, idle_at: None });
+        session.orb = Orb::Waiting;
+        session.idle_at = None;
+        self.card = Some(Card {
+            request_id: id.to_string(),
+            agent: agent_name(&key.0),
+            project: project_name(payload.get("cwd").and_then(Value::as_str).unwrap_or_default()),
+            key,
+            ask,
+            shown_at: now,
+            folded: false,
+        });
+        self.view = View::Open;
+        self.hide_at = None;
+        vec![Reply::Ack(id.to_string())]
     }
 }
 
@@ -404,5 +698,270 @@ mod tests {
         event(&mut m, "PreToolUse", "a", now + Duration::from_secs(30));
         m.tick(now + HIDE_AFTER);
         assert_eq!(m.view(), View::Hidden);
+    }
+
+    fn request(m: &mut Model, id: &str, tool: &str, input: Value, now: Instant) -> Vec<Reply> {
+        m.on_hook(
+            &json!({ "hook_event_name": "PermissionRequest", "session_id": "a", "request_id": id,
+                     "cwd": "C:\\Users\\me\\nimbus", "tool_name": tool, "tool_input": input }),
+            now,
+        )
+    }
+
+    fn bash(m: &mut Model, id: &str, now: Instant) -> Vec<Reply> {
+        request(m, id, "Bash", json!({ "command": "cargo test" }), now)
+    }
+
+    fn questions(m: &mut Model, id: &str, list: Value, now: Instant) -> Vec<Reply> {
+        request(m, id, "AskUserQuestion", json!({ "questions": list }), now)
+    }
+
+    fn one_question(multi: bool) -> Value {
+        json!([{ "question": "Which one?", "multiSelect": multi,
+                 "options": [{ "label": "A" }, { "label": "B" }, { "label": "C" }] }])
+    }
+
+    #[test]
+    fn a_permission_request_opens_its_card_and_acknowledges_it() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        assert_eq!(bash(&mut m, "r1", now), vec![Reply::Ack("r1".into())]);
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.orb(), Orb::Waiting);
+        let card = m.card().unwrap();
+        assert_eq!((card.agent, card.project.as_str()), ("Claude Code", "nimbus"));
+        assert!(matches!(&card.ask, Ask::Approval(t) if t == "Bash · cargo test"));
+    }
+
+    #[test]
+    fn what_allow_authorises_is_the_most_specific_field() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        request(&mut m, "r1", "Write", json!({ "file_path": " C:\\x\\.env ", "prompt": "p" }), now);
+        assert!(matches!(&m.card().unwrap().ask, Ask::Approval(t) if t == "Write · C:\\x\\.env"));
+        let mut m = Model::new();
+        request(&mut m, "r1", "Odd", json!({}), now);
+        assert!(matches!(&m.card().unwrap().ask, Ask::Approval(t) if t == "Odd"));
+    }
+
+    #[test]
+    fn an_agent_the_relay_does_not_wait_on_goes_back_to_its_terminal() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let payload = json!({ "hook_event_name": "PermissionRequest", "session_id": "a",
+                              "request_id": "r1", "nimbus_agent": "antigravity", "tool_name": "Bash" });
+        assert_eq!(m.on_hook(&payload, now), vec![Reply::Decline("r1".into())]);
+        assert!(m.card().is_none());
+    }
+
+    #[test]
+    fn codex_gets_a_card_too() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let payload = json!({ "hook_event_name": "PermissionRequest", "session_id": "a",
+                              "request_id": "r1", "nimbus_agent": "codex", "tool_name": "Bash" });
+        assert_eq!(m.on_hook(&payload, now), vec![Reply::Ack("r1".into())]);
+        assert_eq!(m.card().unwrap().agent, "Codex");
+    }
+
+    #[test]
+    fn a_second_request_never_replaces_the_card() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        assert_eq!(bash(&mut m, "r2", now), vec![Reply::Decline("r2".into())]);
+        assert_eq!(m.card().unwrap().request_id, "r1");
+    }
+
+    #[test]
+    fn clicks_in_the_first_moment_are_dropped() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        assert!(m.decide(true, now + CLICK_GUARD - Duration::from_millis(1)).is_empty());
+        assert!(m.card().is_some());
+        assert_eq!(m.decide(true, now + CLICK_GUARD), vec![Reply::Decide("r1".into(), "allow")]);
+    }
+
+    #[test]
+    fn an_answered_card_goes_and_its_session_works_on() {
+        let now = Instant::now();
+        let later = now + CLICK_GUARD;
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        assert_eq!(m.decide(false, later), vec![Reply::Decide("r1".into(), "deny")]);
+        assert!(m.card().is_none());
+        assert_eq!(m.orb(), Orb::Working);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.next_deadline(), Some(later + HIDE_AFTER));
+    }
+
+    #[test]
+    fn an_answered_card_under_the_pointer_stays_open() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        m.mouse_entered();
+        m.decide(true, now + CLICK_GUARD);
+        assert_eq!(m.view(), View::Open);
+    }
+
+    #[test]
+    fn a_waiting_card_keeps_the_island_open_when_the_pointer_leaves() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        m.mouse_entered();
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.next_deadline(), None);
+    }
+
+    #[test]
+    fn later_folds_the_card_and_keeps_the_island_on_screen() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        m.later();
+        assert_eq!(m.view(), View::Compact);
+        m.tick(now + HIDE_AFTER * 10);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.orb(), Orb::Waiting);
+        // Over it the card is back; leaving folds it again.
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Open);
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.decide(true, now + CLICK_GUARD), vec![Reply::Decide("r1".into(), "allow")]);
+    }
+
+    #[test]
+    fn in_the_terminal_hands_the_request_back() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        questions(&mut m, "r1", one_question(false), now);
+        assert_eq!(m.to_terminal(now), vec![Reply::Decline("r1".into())]);
+        assert!(m.card().is_none());
+    }
+
+    #[test]
+    fn the_end_of_the_turn_takes_the_card_down_and_releases_the_relay() {
+        let now = Instant::now();
+        for name in TURN_OVER {
+            let mut m = Model::new();
+            bash(&mut m, "r1", now);
+            let replies = m.on_hook(&json!({ "hook_event_name": name, "session_id": "a" }), now);
+            assert_eq!(replies, vec![Reply::Decline("r1".into())], "{name}");
+            assert!(m.card().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn another_sessions_turn_leaves_the_card() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        assert!(m.on_hook(&json!({ "hook_event_name": "Stop", "session_id": "b" }), now).is_empty());
+        assert!(m.card().is_some());
+    }
+
+    #[test]
+    fn a_request_the_relay_gave_up_on_takes_its_card_down() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        m.approval_gone("other", now);
+        assert!(m.card().is_some());
+        m.approval_gone("r1", now);
+        assert!(m.card().is_none());
+    }
+
+    #[test]
+    fn a_question_answered_in_the_terminal_takes_its_card_down() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        questions(&mut m, "r1", one_question(false), now);
+        let done = json!({ "hook_event_name": "PostToolUse", "session_id": "a", "tool_name": "AskUserQuestion" });
+        m.on_hook(&done, now);
+        assert!(m.card().is_none());
+    }
+
+    #[test]
+    fn one_click_answers_a_pick_one_question() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        questions(&mut m, "r1", one_question(false), now);
+        let replies = m.pick(1, now + CLICK_GUARD);
+        let answers = HashMap::from([("Which one?".to_string(), json!("B"))]);
+        assert_eq!(replies, vec![Reply::Answer("r1".into(), answers)]);
+    }
+
+    #[test]
+    fn several_questions_are_asked_one_after_another() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let list = json!([
+            { "question": "First?", "options": [{ "label": "A" }, { "label": "B" }] },
+            { "question": "Second?", "options": [{ "label": "C" }, { "label": "D" }] },
+        ]);
+        questions(&mut m, "r1", list, now);
+        let t1 = now + CLICK_GUARD;
+        assert!(m.pick(0, t1).is_empty());
+        assert!(matches!(&m.card().unwrap().ask, Ask::Questions { index: 1, .. }));
+        // The next question has its own first moment.
+        assert!(m.pick(1, t1).is_empty());
+        let replies = m.pick(1, t1 + CLICK_GUARD);
+        let answers = HashMap::from([("First?".to_string(), json!("A")), ("Second?".to_string(), json!("D"))]);
+        assert_eq!(replies, vec![Reply::Answer("r1".into(), answers)]);
+    }
+
+    #[test]
+    fn a_pick_several_question_ticks_and_sends_on_done() {
+        let now = Instant::now();
+        let t = now + CLICK_GUARD;
+        let mut m = Model::new();
+        questions(&mut m, "r1", one_question(true), now);
+        assert!(m.done(t).is_empty(), "nothing ticked yet");
+        m.pick(0, t);
+        m.pick(2, t);
+        m.pick(0, t);
+        m.pick(1, t);
+        let answers = HashMap::from([("Which one?".to_string(), json!(["B", "C"]))]);
+        assert_eq!(m.done(t), vec![Reply::Answer("r1".into(), answers)]);
+    }
+
+    #[test]
+    fn a_question_the_island_cannot_show_whole_is_a_permission_card() {
+        let now = Instant::now();
+        for list in [
+            json!([{ "question": "Cut short…", "options": [{ "label": "A" }, { "label": "B" }] }]),
+            json!([{ "question": "Only one?", "options": [{ "label": "A" }] }]),
+            json!([]),
+        ] {
+            let mut m = Model::new();
+            questions(&mut m, "r1", list, now);
+            assert!(matches!(&m.card().unwrap().ask, Ask::Approval(_)));
+        }
+    }
+
+    #[test]
+    fn only_claude_code_asks_questions_on_the_island() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let payload = json!({ "hook_event_name": "PermissionRequest", "session_id": "a", "request_id": "r1",
+                              "nimbus_agent": "codex", "tool_name": "AskUserQuestion",
+                              "tool_input": { "questions": one_question(false) } });
+        m.on_hook(&payload, now);
+        assert!(matches!(&m.card().unwrap().ask, Ask::Approval(_)));
+    }
+
+    #[test]
+    fn a_card_over_a_hidden_island_opens_it() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        bash(&mut m, "r1", now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Open);
     }
 }
