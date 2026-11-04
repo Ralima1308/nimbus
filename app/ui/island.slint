@@ -324,10 +324,17 @@ export component Island inherits Window {
         }
     }
 
+    // A question card grows by its text's second line and by each further row
+    // of answers (Coucou's QUESTION_PICKER_H: room for two rows of them).
+    property <length> ask-extra: root.card == CardKind.question
+        ? heading.height - one-line.preferred-height + pills.preferred-height - 28px : 0;
+    // The open island's height, also for the pointer poll in main.rs.
+    // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
+    out property <length> open-h: 160px + root.ask-extra + (root.music ? 52px : 0);
+
     // The island grows with a little overshoot and folds the same way.
     property <length> island-w: root.open ? 640px : 288px;
-    // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    property <length> island-h: root.open ? (root.music ? 212px : 160px) : 32px;
+    property <length> island-h: root.open ? root.open-h : 32px;
     animate island-w, island-h { duration: 420ms; easing: cubic-bezier(0.3, 1.25, 0.4, 1); }
 
     Rectangle {
@@ -386,7 +393,7 @@ export component Island inherits Window {
         // "Nimbus · Musik", A1) with the cover, the song and three buttons.
         if root.music : Rectangle {
             x: 12px;
-            y: 156px;
+            y: 156px + root.ask-extra;
             width: 616px;
             height: 44px;
             border-radius: 14px;
@@ -828,12 +835,16 @@ export component Island inherits Window {
             }
         }
 
-        // Open: the card waiting for an answer.
-        if root.card != CardKind.none && root.card != CardKind.notice && !root.note-open : Rectangle {
+        // Open: the card waiting for an answer. A question takes up to two
+        // lines and its answers wrap onto further rows; the card grows with
+        // them (`ask-extra`, which reads `heading` and `pills`: hence shown
+        // and hidden here rather than made with `if`).
+        Rectangle {
+            visible: root.card != CardKind.none && root.card != CardKind.notice && !root.note-open;
             x: 12px;
             y: 42px;
             width: 616px;
-            height: 106px;
+            height: 106px + root.ask-extra;
             border-radius: 16px;
             background: #141518;
             opacity: root.open ? 1 : 0;
@@ -848,14 +859,23 @@ export component Island inherits Window {
                 font-size: 11.5px;
                 overflow: elide;
             }
-            Text {
+            // One line of the heading, to stop a question at two.
+            one-line := Text {
+                visible: false;
+                text: "X";
+                font-size: 15px;
+                font-weight: 600;
+            }
+            heading := Text {
                 x: 100px;
                 y: 38px;
                 width: parent.width - 144px;
+                height: min(self.preferred-height, 2 * one-line.preferred-height);
                 text: root.heading;
                 color: #f5f6f8;
                 font-size: 15px;
                 font-weight: 600;
+                wrap: word-wrap;
                 overflow: elide;
             }
             if root.card == CardKind.approval : Text {
@@ -914,42 +934,55 @@ export component Island inherits Window {
                 }
             }
 
-            if root.card == CardKind.question : HorizontalLayout {
+            // The answers wrap onto as many rows as they need; "Im Terminal"
+            // and "Fertig" stay at the right end of the last one. The width is
+            // a plain length (616 - 118) so the layout reports all its rows.
+            Rectangle {
+                visible: root.card == CardKind.question;
                 x: 100px;
-                y: parent.height - 18px - 28px;
-                width: parent.width - 118px;
-                height: 28px;
-                spacing: 8px;
-                for answer[i] in root.answers : Pill {
-                    text: answer.label;
-                    fill: answer.picked ? #16314d : #26292f;
-                    ink: answer.picked ? #cfe6ff : #f5f6f8;
-                    ticked: answer.picked;
-                    clicked => { root.pick(i); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Pill {
-                    text: "Im Terminal";
-                    fill: transparent;
-                    ink: #858a93;
-                    size: 12px;
-                    clicked => { root.terminal(); }
-                }
-                if root.multi : Pill {
-                    property <bool> ready: root.any-picked;
-                    text: "Fertig";
-                    fill: self.ready ? #3b9eff : #26292f;
-                    ink: self.ready ? #0b0c0e : #6b7079;
-                    strong: true;
-                    enabled: self.ready;
-                    clicked => { root.done(); }
+                y: parent.height - 18px - self.height;
+                width: 498px;
+                height: pills.preferred-height;
+                pills := FlexboxLayout {
+                    width: 498px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    for answer[i] in root.answers : Pill {
+                        text: answer.label;
+                        fill: answer.picked ? #16314d : #26292f;
+                        ink: answer.picked ? #cfe6ff : #f5f6f8;
+                        ticked: answer.picked;
+                        clicked => { root.pick(i); }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        spacing: 8px;
+                        Pill {
+                            text: "Im Terminal";
+                            fill: transparent;
+                            ink: #858a93;
+                            size: 12px;
+                            clicked => { root.terminal(); }
+                        }
+                        if root.multi : Pill {
+                            property <bool> ready: root.any-picked;
+                            text: "Fertig";
+                            fill: self.ready ? #3b9eff : #26292f;
+                            ink: self.ready ? #0b0c0e : #6b7079;
+                            strong: true;
+                            enabled: self.ready;
+                            clicked => { root.done(); }
+                        }
+                    }
                 }
             }
         }
 
         Orb {
             x: root.open ? 34px : 21px;
-            y: root.open ? 66px : 5px;
+            // Open, centred on the card, also on a taller question card.
+            y: root.open ? 66px + root.ask-extra / 2 : 5px;
             width: root.open ? 58px : 22px;
             height: self.width;
             state: root.state;
@@ -1043,6 +1076,15 @@ export struct AgentRow {
     installed: bool,
 }
 
+// One line of the change "Einrichten" or "Entfernen" would make, by its
+// leading "+" or "-": added green, removed red, the rest grey.
+export enum DiffKind { same, added, removed }
+
+export struct DiffLine {
+    text: string,
+    kind: DiffKind,
+}
+
 // One app of the settings window's notifications: its name, its logo, and
 // whether its notifications come up.
 export struct NoticeApp {
@@ -1077,7 +1119,7 @@ export component SettingsWindow inherits Window {
     in property <bool> preview-open;
     in property <string> preview-title;
     in property <string> preview-path;
-    in property <string> preview-diff;
+    in property <[DiffLine]> preview-diff;
     in property <string> preview-backup;
     in property <string> preview-error;
     callback preview-cancel();
@@ -1471,13 +1513,19 @@ export component SettingsWindow inherits Window {
                 Flickable {
                     content-height: diff.preferred-height + 20px;
                     content-width: max(self.width, diff.preferred-width + 24px);
-                    diff := Text {
+                    diff := VerticalLayout {
                         x: 12px;
                         y: 10px;
-                        text: root.preview-diff;
-                        color: #9398a1;
-                        font-size: 11.5px;
-                        font-family: "Cascadia Mono";
+                        width: self.preferred-width;
+                        height: self.preferred-height;
+                        for line in root.preview-diff : Text {
+                            text: line.text;
+                            color: line.kind == DiffKind.added ? #86efac
+                                : line.kind == DiffKind.removed ? #ff8a84
+                                : #9398a1;
+                            font-size: 11.5px;
+                            font-family: "Cascadia Mono";
+                        }
                     }
                 }
             }

@@ -26,9 +26,10 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
-    GWL_EXSTYLE, SM_CXSCREEN, WS_EX_NOACTIVATE,
+    GWL_EXSTYLE, SM_CXSCREEN, STYLESTRUCT, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 mod agents;
@@ -125,14 +126,9 @@ fn sync_note(ui: &Island) {
     if open != NOTE_KEYS.get() {
         NOTE_KEYS.set(open);
         NOTE_HAD_FOCUS.set(false);
-        let hwnd = HWND.get() as windows_sys::Win32::Foundation::HWND;
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let no_activate = WS_EX_NOACTIVATE as isize;
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if open { ex & !no_activate } else { ex | no_activate });
-            if open {
-                SetForegroundWindow(hwnd);
-            }
+        set_island_style();
+        if open {
+            unsafe { SetForegroundWindow(HWND.get() as windows_sys::Win32::Foundation::HWND) };
         }
         if !open {
             NOTE_SAVE.with(|t| t.stop());
@@ -140,6 +136,41 @@ fn sync_note(ui: &Island) {
         }
     }
     ui.set_note_open(open);
+}
+
+/// The island's extended style: a tool window, so never in the taskbar or
+/// Alt+Tab whatever activates it, and one that takes the keyboard only while
+/// the note is open.
+fn island_ex_style(ex: u32) -> u32 {
+    let ex = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+    if NOTE_KEYS.get() { ex & !WS_EX_NOACTIVATE } else { ex | WS_EX_NOACTIVATE }
+}
+
+fn set_island_style() {
+    let hwnd = HWND.get() as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, island_ex_style(ex) as isize);
+    }
+}
+
+/// winit writes the whole extended style anew whenever one of its flags
+/// changes (each `set_cursor_hittest` of the pointer poll), with
+/// WS_EX_APPWINDOW and without WS_EX_NOACTIVATE. Every such change passes
+/// through here and keeps the island's own bits.
+unsafe extern "system" fn keep_island_style(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE {
+        let style = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+        style.styleNew = island_ex_style(style.styleNew);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn save_note(ui: &Island) {
@@ -183,14 +214,14 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_default();
                             w.set_preview_path(plan.path.into());
-                            w.set_preview_diff(plan.diff.trim_end().into());
+                            w.set_preview_diff(diff_lines(plan.diff.trim_end()));
                             w.set_preview_backup(backup.into());
                             w.set_preview_error("".into());
                             PREVIEW.set(Some((agent, install, plan.fingerprint)));
                         }
                         Err(err) => {
                             w.set_preview_path("".into());
-                            w.set_preview_diff("".into());
+                            w.set_preview_diff(ModelRc::default());
                             w.set_preview_backup("".into());
                             w.set_preview_error(err.into());
                             PREVIEW.set(None);
@@ -315,6 +346,22 @@ fn with_settings_window(f: impl FnOnce(&SettingsWindow)) {
             f(w);
         }
     });
+}
+
+/// The preview's diff line by line, each coloured by its leading "+" or "-".
+fn diff_lines(diff: &str) -> ModelRc<DiffLine> {
+    let lines: Vec<DiffLine> = diff
+        .lines()
+        .map(|line| DiffLine {
+            text: line.into(),
+            kind: match line.as_bytes().first() {
+                Some(b'+') => DiffKind::Added,
+                Some(b'-') => DiffKind::Removed,
+                _ => DiffKind::Same,
+            },
+        })
+        .collect();
+    ModelRc::new(VecModel::from(lines))
 }
 
 /// The agents' rows and whether Coucou still runs, on the settings window.
@@ -757,21 +804,31 @@ fn main() -> Result<(), slint::PlatformError> {
     island.window().set_position(PhysicalPosition::new((screen_w - panel_w) / 2, 0));
 
     // Never in the taskbar or Alt+Tab, never takes the keyboard, and lets
-    // clicks through until the pointer is over the island.
-    island.window().with_winit_window(|w| {
+    // clicks through until the pointer is over the island. winit makes the
+    // window only once the event loop runs, so this waits for it. The button
+    // the first show made goes with set_skip_taskbar; the tool window's style
+    // keeps it away from then on.
+    let weak_style = island.as_weak();
+    let styled = slint::spawn_local(async move {
+        let Some(ui) = weak_style.upgrade() else { return };
+        let Ok(w) = ui.window().winit_window().await else {
+            log::line("island: no winit window, its style stays as winit made it");
+            return;
+        };
         w.set_skip_taskbar(true);
         let _ = w.set_cursor_hittest(false);
         if let Ok(handle) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
                 let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
                 HWND.set(hwnd as isize);
-                unsafe {
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE as isize);
-                }
+                unsafe { SetWindowSubclass(hwnd, Some(keep_island_style), 1, 0) };
+                set_island_style();
             }
         }
     });
+    if let Err(err) = styled {
+        log::line(format!("island: its style could not wait for the window: {err}"));
+    }
 
     // The pointer is read 30 times a second: a click-through window hears
     // nothing of it. Over the island the window takes the mouse and opens.
@@ -788,11 +845,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let at = ui.window().position();
             let scale = ui.window().scale_factor();
             let (x, y) = ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale);
-            let (w, h) = match (ui.get_open(), ui.get_music()) {
-                (true, true) => (640.0, 212.0),
-                (true, false) => (640.0, 160.0),
-                _ => (288.0, 32.0),
-            };
+            let (w, h) = if ui.get_open() { (640.0, ui.get_open_h()) } else { (288.0, 32.0) };
             let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
             // The open note closes on a click beside the island, or once
             // another window has taken the keyboard from it (Alt+Tab).
