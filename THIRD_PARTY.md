@@ -13,6 +13,7 @@ Each file taken over says so in its first line.
 | `hook/src/win.rs` | `hook/src/win.rs` | rewritten with `windows-sys`; no ancestors |
 | `app/src/pipe.rs` | `src-tauri/src/pipe.rs` | a callback instead of Tauri's events; no session window, no recap; its own SID lookup with `windows-sys` |
 | `app/src/log.rs` | `src-tauri/src/log.rs` | its own folder; the local time read here |
+| `app/src/middle.rs` | `src/views/songtitle.ts`, `src/views/clock.ts`, `src/core/spotify.ts` (stepSong) | the keyframes as functions of time for a timer instead of the browser's animations; a song known by its title and artist, an ad by its missing artist; content leaving starts from where it stood |
 | `app/src/config_file.rs` | `src-tauri/src/config_file.rs` | JSON edits of one file only; the messages in German |
 | `app/src/agents.rs` | `src-tauri/src/hooks.rs`, `src-tauri/src/agents.rs` | Claude Code, Codex and Antigravity CLI only; no status line; `nimbus` as Antigravity's group; "Nicht gefunden" from the agent's folder |
 | `app/src/note.rs` | `src-tauri/src/note.rs` | its own folder; the write beside the file and the rename done here (Coucou's `config_file::replace`, without its link handling) |

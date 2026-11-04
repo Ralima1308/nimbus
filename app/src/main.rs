@@ -37,6 +37,8 @@ mod clock;
 mod config_file;
 mod hotkeys;
 mod log;
+mod middle;
+mod motion;
 mod music;
 mod note;
 mod notifications;
@@ -68,6 +70,14 @@ thread_local! {
     static PREVIEW: RefCell<Option<(agents::Agent, bool, String)>> = const { RefCell::new(None) };
     /// Turns the clock over just after each minute.
     static CLOCK: Timer = Timer::default();
+    /// The time as the clock shows it.
+    static TIME: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The folded island's middle and its motion.
+    static MIDDLE: RefCell<middle::Middle> = RefCell::new(middle::Middle::new());
+    /// Draws the middle every 16 ms while it moves, and stops once it rests.
+    static MOTION: Timer = Timer::default();
+    /// The clock's cells of what stands in the middle and of what leaves it.
+    static CELLS: [Rc<VecModel<ClockCell>>; 2] = [Rc::new(VecModel::default()), Rc::new(VecModel::default())];
     /// The island's window, for taking and giving back the keyboard.
     static HWND: Cell<isize> = const { Cell::new(0) };
     /// The window takes the keyboard for the open note, and whether it has
@@ -86,6 +96,15 @@ thread_local! {
     static BAR: Timer = Timer::default();
     /// The name and the ids behind each app row of the settings window.
     static NOTICE_IDS: RefCell<Vec<(String, Vec<String>)>> = const { RefCell::new(Vec::new()) };
+    /// What the open island's card place showed at the last apply (motion.rs),
+    /// None while the island was folded or hidden.
+    static PLACE: RefCell<Option<motion::Place>> = const { RefCell::new(None) };
+    /// The orb at the last apply, for its tick.
+    static LAST_ORB: Cell<state::Orb> = const { Cell::new(state::Orb::Idle) };
+    /// The do-not-disturb picker of the open island is up.
+    static PICKING: Cell<bool> = const { Cell::new(false) };
+    /// Drops the picture of the card going once it has faded out.
+    static GHOST: Timer = Timer::default();
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -98,6 +117,9 @@ fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) 
         ui.set_cover(Image::from_rgba8(pixels));
     } else if changed {
         ui.set_cover(Image::default());
+    }
+    if let Some(s) = &song {
+        MIDDLE.with_borrow_mut(|m| m.song(&s.title, &s.artist));
     }
     MODEL.with_borrow_mut(|m| m.set_song(song));
     apply(ui);
@@ -447,7 +469,8 @@ fn show_settings(island: &Island) {
 /// Shows the time and wakes again just after the next minute begins.
 fn tick_clock(ui: &Island) {
     let (time, next) = clock::now(CLOCK24.get());
-    ui.set_clock(time.into());
+    TIME.set(time);
+    show_middle(ui);
     let weak = ui.as_weak();
     CLOCK.with(|t| {
         t.start(TimerMode::SingleShot, next, move || {
@@ -456,6 +479,73 @@ fn tick_clock(ui: &Island) {
             }
         })
     });
+}
+
+/// The folded island's middle as the model and the clock have it: a change
+/// there on screen starts its motion (middle.rs).
+fn show_middle(ui: &Island) {
+    let now = Instant::now();
+    let (folded, shown) = MODEL.with_borrow(|m| (m.folded(now), m.view() == state::View::Compact));
+    let content = match folded {
+        state::Folded::Dnd(minutes) => middle::Content::Dnd(minutes.map(|m| format!("{m} min")).unwrap_or_default()),
+        state::Folded::Session(orb, line) => middle::Content::Session(orb, line),
+        state::Folded::Song(song) => middle::Content::Song(song),
+        state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
+    };
+    MIDDLE.with_borrow_mut(|m| m.show(content, shown, now));
+    draw_middle(ui);
+}
+
+/// Draws the middle where its motion stands, every 16 ms until it rests.
+fn draw_middle(ui: &Island) {
+    let frame = MIDDLE.with_borrow_mut(|m| m.frame(Instant::now()));
+    CELLS.with(|[now, gone]| {
+        ui.set_mid_now(middle_layer(&frame.now, now));
+        if let Some(leaving) = &frame.leaving {
+            ui.set_mid_gone(middle_layer(leaving, gone));
+        }
+    });
+    ui.set_mid_leaving(frame.leaving.is_some());
+    ui.set_mid_sliding(frame.sliding);
+    MOTION.with(|t| {
+        if !frame.moving {
+            t.stop();
+        } else if !t.running() {
+            let weak = ui.as_weak();
+            t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                if let Some(ui) = weak.upgrade() {
+                    draw_middle(&ui);
+                }
+            });
+        }
+    });
+}
+
+/// One layer of the middle for the island, its clock's cells put into `cells`
+/// row by row: a row that did not change keeps its items.
+fn middle_layer(layer: &middle::Layer, cells: &VecModel<ClockCell>) -> MiddleLayer {
+    use slint::Model;
+    let rows: Vec<ClockCell> = layer
+        .cells
+        .iter()
+        .map(|c| ClockCell { text: c.text.as_str().into(), old: c.old.as_str().into(), digit: c.digit, turn: c.turn })
+        .collect();
+    if cells.row_count() != rows.len() {
+        cells.set_vec(rows);
+    } else {
+        for (i, row) in rows.into_iter().enumerate() {
+            if cells.row_data(i).as_ref() != Some(&row) {
+                cells.set_row_data(i, row);
+            }
+        }
+    }
+    let (kind, text, orb) = match &layer.content {
+        middle::Content::Clock(_) => (MiddleKind::Clock, "", state::Orb::Idle),
+        middle::Content::Session(orb, line) => (MiddleKind::Session, line.as_str(), *orb),
+        middle::Content::Song(song) => (MiddleKind::Song, song.as_str(), state::Orb::Idle),
+        middle::Content::Dnd(left) => (MiddleKind::Dnd, left.as_str(), state::Orb::Idle),
+    };
+    MiddleLayer { kind, text: text.into(), state: orb_state(orb), dx: layer.dx, opacity: layer.opacity }
 }
 
 fn orb_state(orb: state::Orb) -> OrbState {
@@ -468,24 +558,122 @@ fn orb_state(orb: state::Orb) -> OrbState {
     }
 }
 
+/// What the open island's card place shows, or would show while the island is
+/// folded or hidden, as island.slint picks it: the note, Claude's card, a
+/// notification, do not disturb, else the overview.
+fn card_place() -> motion::Place {
+    MODEL.with_borrow(|m| {
+        let dnd = matches!(m.folded(Instant::now()), state::Folded::Dnd(_));
+        if m.note_open() {
+            motion::Place::Note
+        } else if let Some(card) = m.card() {
+            match &card.ask {
+                state::Ask::Approval(_) => motion::Place::Permission,
+                state::Ask::Questions { index, .. } => motion::Place::Question(*index),
+            }
+        } else if let Some(shown) = m.notice() {
+            motion::Place::Notice(shown.more)
+        } else if dnd || PICKING.get() {
+            motion::Place::DoNotDisturb
+        } else {
+            motion::Place::Overview
+        }
+    })
+}
+
+/// The card going: its picture, and where it stood in the island and how
+/// tall it was (a question card grows), to fade it out right there.
+struct Ghost {
+    picture: Image,
+    y: f32,
+    height: f32,
+}
+
+/// A picture of the card place as it stands, without the orb: the window
+/// drawn once more, cut to the card where it stands and as large as it is
+/// (`card-spot` in island.slint).
+fn card_picture(ui: &Island) -> Option<Ghost> {
+    ui.set_picturing(true);
+    let shot = ui.window().take_snapshot();
+    ui.set_picturing(false);
+    let shot = shot.ok()?;
+    let scale = ui.window().scale_factor();
+    let at = ui.get_card_at();
+    let (x, y) = ((at.x * scale).round(), (at.y * scale).round());
+    let (w, h) = ((ui.get_card_w() * scale).round() as u32, (ui.get_card_h() * scale).round() as u32);
+    if x < 0.0 || y < 0.0 || x as u32 + w > shot.width() || y as u32 + h > shot.height() {
+        return None;
+    }
+    let (x, y, stride) = (x as usize, y as usize, shot.width() as usize);
+    let src = shot.as_slice();
+    let mut picture = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    for (row, line) in picture.make_mut_slice().chunks_mut(w as usize).enumerate() {
+        let from = (y + row) * stride + x;
+        for (out, p) in line.iter_mut().zip(&src[from..from + w as usize]) {
+            *out = Rgba8Pixel { a: 255, ..*p };
+        }
+    }
+    Some(Ghost { picture: Image::from_rgba8(picture), y: ui.get_card_y(), height: ui.get_card_h() })
+}
+
+/// Plays how the card place changes (motion.rs): the card going leaves a
+/// picture of itself that fades out, the one coming up slides in. Runs before
+/// the island shows anything of the model, so the picture is the card going.
+fn move_cards(ui: &Island) {
+    let open = MODEL.with_borrow(|m| m.view() == state::View::Open);
+    if !open {
+        // Folded or hidden: the picker closes.
+        PICKING.set(false);
+    }
+    let after = card_place();
+    let before = PLACE.replace(open.then(|| after.clone()));
+    let motion = motion::cards(before.as_ref(), &after, open);
+    if let Some(exit) = motion.exit {
+        if let Some(ghost) = card_picture(ui) {
+            let n = ui.get_ghosts() + 1;
+            ui.set_ghost(ghost.picture);
+            ui.set_ghost_y(ghost.y);
+            ui.set_ghost_h(ghost.height);
+            ui.set_ghost_rise(exit.rise);
+            ui.set_ghost_for(exit.ms);
+            ui.set_ghosts(n);
+            ui.set_ghost_run(n as f32);
+            let weak = ui.as_weak();
+            GHOST.with(|t| {
+                t.start(TimerMode::SingleShot, Duration::from_millis(exit.ms as u64 + 50), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_ghost(Image::default());
+                    }
+                })
+            });
+        }
+    }
+    if let Some(entrance) = motion.entrance {
+        let n = ui.get_entrances() + 1;
+        ui.set_enter_from(entrance.from);
+        ui.set_enter_for(entrance.ms);
+        ui.set_entrances(n);
+        ui.set_enter_run(n as f32);
+    }
+}
+
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
+    move_cards(ui);
     sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
+    if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() {
+        let n = ui.get_orb_ticks() + 1;
+        ui.set_orb_ticks(n);
+        ui.set_orb_tick_run(n as f32);
+    }
     ui.set_dnd(matches!(folded, state::Folded::Dnd(_)));
+    ui.set_dnd_picking(PICKING.get());
     if let state::Folded::Dnd(minutes) = &folded {
         ui.set_dnd_left(minutes.map(|m| format!("{m} min")).unwrap_or_default().into());
     }
-    let (line_state, line, song_line) = match folded {
-        state::Folded::Dnd(_) => (state::Orb::Idle, String::new(), String::new()),
-        state::Folded::Session(orb, line) => (orb, line, String::new()),
-        state::Folded::Song(song) => (state::Orb::Idle, String::new(), song),
-        state::Folded::Clock => (state::Orb::Idle, String::new(), String::new()),
-    };
-    ui.set_line(line.into());
-    ui.set_line_state(orb_state(line_state));
-    ui.set_song_line(song_line.into());
+    show_middle(ui);
     MODEL.with_borrow(|m| {
         ui.set_music(m.song().is_some());
         if let Some(song) = m.song() {
@@ -716,6 +904,10 @@ fn main() -> Result<(), slint::PlatformError> {
     CLOCK24.set(loaded.clock24);
     CONFIG.set(loaded);
     sync_notice_filter();
+    CELLS.with(|[now, gone]| {
+        island.set_mid_now_cells(ModelRc::from(now.clone()));
+        island.set_mid_gone_cells(ModelRc::from(gone.clone()));
+    });
     tick_clock(&island);
     let weak_tray = island.as_weak();
     tray::start(move |action| {
@@ -749,6 +941,15 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 act(&ui, |m, now| m.set_dnd(state::Dnd::Off, now));
+            }
+        }
+    });
+    island.on_dnd_pick({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                PICKING.set(!PICKING.get());
+                apply(&ui);
             }
         }
     });
