@@ -66,7 +66,10 @@ fn apply(ui: &Island) {
     ui.set_line_state(orb_state(line_state));
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
-    MODEL.with_borrow(|m| show_card(ui, m.card()));
+    MODEL.with_borrow(|m| {
+        show_card(ui, m.card());
+        show_overview(ui, m.overview());
+    });
     WAKE.with(|t| match due {
         Some(at) => {
             let weak = ui.as_weak();
@@ -78,6 +81,27 @@ fn apply(ui: &Island) {
         }
         None => t.stop(),
     });
+}
+
+/// The open island without a card, as the board "Nimbus · Übersicht" (A) has it.
+fn show_overview(ui: &Island, overview: Option<state::Overview>) {
+    let Some(o) = overview else {
+        ui.set_ov_who("".into());
+        ui.set_ov_other("".into());
+        return;
+    };
+    ui.set_ov_who(format!("{} · {}", o.agent, o.project).into());
+    ui.set_ov_heading(o.heading.into());
+    ui.set_ov_state(orb_state(o.orb));
+    ui.set_ov_older1(o.older.first().cloned().unwrap_or_default().into());
+    ui.set_ov_older2(o.older.get(1).cloned().unwrap_or_default().into());
+    ui.set_ov_last(o.last.into());
+    let (other_state, mut other) = o.others.first().cloned().unwrap_or((state::Orb::Idle, String::new()));
+    if o.others.len() > 1 {
+        other += &format!(" · +{}", o.others.len() - 1);
+    }
+    ui.set_ov_other(other.into());
+    ui.set_ov_other_state(orb_state(other_state));
 }
 
 /// The card's lines and answers, as the cards board on the mockup canvas has them.

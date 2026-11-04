@@ -202,17 +202,77 @@ struct Session {
     idle_at: Option<Instant>,
     /// What it does now: the prompt, then each tool with its target.
     step: String,
+    /// The two steps before, newest first.
+    older: Vec<String>,
     /// The files this turn wrote, by path.
     files: Vec<String>,
     /// What a Notification that waits for you said.
     asks: String,
+    /// The turn's answer, on one line: Stop's `last_assistant_message`.
+    last: String,
+    /// The folder it runs in, by name.
+    project: String,
     /// When it last heard an event: of two equally urgent sessions, the newer shows.
     seq: u64,
 }
 
 impl Session {
     fn new() -> Self {
-        Session { orb: Orb::Idle, idle_at: None, step: String::new(), files: Vec::new(), asks: String::new(), seq: 0 }
+        Session {
+            orb: Orb::Idle,
+            idle_at: None,
+            step: String::new(),
+            older: Vec::new(),
+            files: Vec::new(),
+            asks: String::new(),
+            last: String::new(),
+            project: String::new(),
+            seq: 0,
+        }
+    }
+
+    /// A new step; the one before fades into `older`.
+    fn set_step(&mut self, step: String) {
+        if !self.step.is_empty() {
+            self.older.insert(0, std::mem::take(&mut self.step));
+            self.older.truncate(2);
+        }
+        self.step = step;
+    }
+
+    fn files_label(&self) -> String {
+        match self.files.len() {
+            0 => "Fertig".to_string(),
+            1 => "Fertig · 1 Datei".to_string(),
+            n => format!("Fertig · {n} Dateien"),
+        }
+    }
+}
+
+/// The open island without a card: the session the orb shows, in focus
+/// (board "Nimbus · Übersicht", direction A).
+#[derive(Debug, PartialEq)]
+pub struct Overview {
+    pub agent: &'static str,
+    pub project: String,
+    pub orb: Orb,
+    /// What it does, or how its turn ended.
+    pub heading: String,
+    /// The two steps before, newest first (while it works, waits or failed).
+    pub older: Vec<String>,
+    /// Claude's answer after the turn, until the next prompt.
+    pub last: String,
+    /// The other sessions, most urgent first: "Codex · coucou-windows · fertig".
+    pub others: Vec<(Orb, String)>,
+}
+
+fn state_word(orb: Orb) -> &'static str {
+    match orb {
+        Orb::Idle => "ruhig",
+        Orb::Finished => "fertig",
+        Orb::Working => "arbeitet",
+        Orb::Error => "Fehler",
+        Orb::Waiting => "wartet",
     }
 }
 
@@ -246,7 +306,7 @@ impl Model {
     /// it belongs to: the session the orb shows (the newer of two equally
     /// urgent ones). None while that session is idle.
     pub fn line(&self) -> Option<(Orb, String)> {
-        let (key, s) = self.sessions.iter().max_by_key(|(_, s)| (s.orb.urgency(), s.seq))?;
+        let (key, s) = self.focus()?;
         let text = match s.orb {
             Orb::Idle => return None,
             Orb::Working => s.step.clone(),
@@ -254,14 +314,48 @@ impl Model {
                 Some(card) if &card.key == key => card.waiting_line(),
                 _ => s.asks.clone(),
             },
-            Orb::Finished => match s.files.len() {
-                0 => "Fertig".to_string(),
-                1 => "Fertig · 1 Datei".to_string(),
-                n => format!("Fertig · {n} Dateien"),
-            },
+            Orb::Finished => s.files_label(),
             Orb::Error => "Fehlgeschlagen".to_string(),
         };
         (!text.is_empty()).then_some((s.orb, text))
+    }
+
+    /// The session the orb shows: the most urgent, of equals the newer.
+    fn focus(&self) -> Option<(&(String, String), &Session)> {
+        self.sessions.iter().max_by_key(|(_, s)| (s.orb.urgency(), s.seq))
+    }
+
+    /// What the open island shows when no card waits. None without a session.
+    pub fn overview(&self) -> Option<Overview> {
+        let (key, s) = self.focus()?;
+        let ended = !s.last.is_empty() || matches!(s.orb, Orb::Finished);
+        let heading = match s.orb {
+            Orb::Working if s.step.is_empty() => "Arbeitet".to_string(),
+            Orb::Working => s.step.clone(),
+            Orb::Waiting => s.asks.clone(),
+            Orb::Error => "Fehlgeschlagen".to_string(),
+            Orb::Finished => s.files_label(),
+            Orb::Idle if ended => s.files_label(),
+            Orb::Idle => "Alles ruhig".to_string(),
+        };
+        let shows_steps = matches!(s.orb, Orb::Working | Orb::Waiting | Orb::Error);
+        let mut others: Vec<_> = self.sessions.iter().filter(|(k, _)| *k != key).collect();
+        others.sort_by_key(|(_, o)| std::cmp::Reverse((o.orb.urgency(), o.seq)));
+        Some(Overview {
+            agent: agent_name(&key.0),
+            project: if s.project.is_empty() { "Session".to_string() } else { s.project.clone() },
+            orb: s.orb,
+            heading,
+            older: if shows_steps { s.older.clone() } else { Vec::new() },
+            last: if shows_steps { String::new() } else { s.last.clone() },
+            others: others
+                .into_iter()
+                .map(|(k, o)| {
+                    let project = if o.project.is_empty() { "Session" } else { &o.project };
+                    (o.orb, format!("{} · {project} · {}", agent_name(&k.0), state_word(o.orb)))
+                })
+                .collect(),
+        })
     }
 
     pub fn view(&self) -> View {
@@ -474,13 +568,23 @@ impl Model {
         // What the folded island says about the session.
         let tool = text("tool_name");
         let input = payload.get("tool_input").unwrap_or(&Value::Null);
+        if !last_component(text("cwd")).is_empty() {
+            session.project = last_component(text("cwd")).to_string();
+        }
         match name {
             "UserPromptSubmit" => {
-                session.step = one_line(text("prompt"), 60);
+                session.step.clear();
+                session.older.clear();
+                session.set_step(one_line(text("prompt"), 60));
                 session.files.clear();
                 session.asks.clear();
+                session.last.clear();
             }
-            "PreToolUse" => session.step = step_label(if tool.is_empty() { "Tool" } else { tool }, input),
+            "PreToolUse" => session.set_step(step_label(if tool.is_empty() { "Tool" } else { tool }, input)),
+            "Stop" => {
+                let answer = payload.get("last_assistant_message").and_then(Value::as_str).unwrap_or(text("message"));
+                session.last = one_line(answer, 400);
+            }
             "PostToolUse" if WRITE_TOOLS.contains(&tool) => {
                 if let Some(path) = input.get("file_path").and_then(Value::as_str) {
                     if !session.files.iter().any(|f| f == path) {
@@ -552,6 +656,10 @@ impl Model {
         let session = self.sessions.entry(key.clone()).or_insert_with(Session::new);
         session.orb = Orb::Waiting;
         session.idle_at = None;
+        let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or_default();
+        if !last_component(cwd).is_empty() {
+            session.project = last_component(cwd).to_string();
+        }
         self.card = Some(Card {
             request_id: id.to_string(),
             agent: agent_name(&key.0),
@@ -1195,5 +1303,97 @@ mod tests {
         // A finished session is less urgent than a working one.
         event(&mut m, "Stop", "a", now);
         assert_eq!(m.line(), Some((Orb::Working, "Bash · two".into())));
+    }
+
+    fn at(m: &mut Model, session: &str, agent: &str, name: &str, extra: Value, now: Instant) {
+        let mut payload = json!({ "hook_event_name": name, "session_id": session, "nimbus_agent": agent,
+                                  "cwd": format!("C:\\code\\{session}") });
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        m.on_hook(&payload, now);
+    }
+
+    #[test]
+    fn without_a_session_there_is_no_overview() {
+        assert_eq!(Model::new().overview(), None);
+    }
+
+    #[test]
+    fn a_working_session_shows_its_step_and_the_two_before() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "nimbus", "", "UserPromptSubmit", json!({ "prompt": "Fix the tests" }), now);
+        for f in ["a.rs", "b.rs", "c.rs"] {
+            at(&mut m, "nimbus", "", "PreToolUse", json!({ "tool_name": "Read", "tool_input": { "file_path": f } }), now);
+        }
+        let o = m.overview().unwrap();
+        assert_eq!((o.agent, o.project.as_str(), o.orb), ("Claude Code", "nimbus", Orb::Working));
+        assert_eq!(o.heading, "Read · c.rs");
+        assert_eq!(o.older, vec!["Read · b.rs".to_string(), "Read · a.rs".to_string()]);
+        assert_eq!(o.last, "");
+    }
+
+    #[test]
+    fn a_new_prompt_starts_the_steps_afresh() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "nimbus", "", "PreToolUse", json!({ "tool_name": "Read", "tool_input": { "file_path": "a.rs" } }), now);
+        at(&mut m, "nimbus", "", "UserPromptSubmit", json!({ "prompt": "Next" }), now);
+        let o = m.overview().unwrap();
+        assert_eq!(o.heading, "Next");
+        assert!(o.older.is_empty());
+    }
+
+    #[test]
+    fn after_the_turn_claudes_answer_stays_until_the_next_prompt() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "nimbus", "", "UserPromptSubmit", json!({ "prompt": "Go" }), now);
+        at(&mut m, "nimbus", "", "PostToolUse", json!({ "tool_name": "Write", "tool_input": { "file_path": "C:\\x\\a.rs" } }), now);
+        at(&mut m, "nimbus", "", "Stop", json!({ "last_assistant_message": "All done.\n\nThe tests pass." }), now);
+        let o = m.overview().unwrap();
+        assert_eq!((o.orb, o.heading.as_str(), o.last.as_str()), (Orb::Finished, "Fertig · 1 Datei", "All done. The tests pass."));
+        assert!(o.older.is_empty());
+        m.tick(now + FINISHED_FOR);
+        let o = m.overview().unwrap();
+        assert_eq!((o.orb, o.heading.as_str(), o.last.as_str()), (Orb::Idle, "Fertig · 1 Datei", "All done. The tests pass."));
+        at(&mut m, "nimbus", "", "UserPromptSubmit", json!({ "prompt": "More" }), now);
+        assert_eq!(m.overview().unwrap().last, "");
+    }
+
+    #[test]
+    fn a_session_with_no_turn_yet_is_calm() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "nimbus", "", "SessionStart", json!({}), now);
+        assert_eq!(m.overview().unwrap().heading, "Alles ruhig");
+    }
+
+    #[test]
+    fn a_waiting_session_shows_what_it_asks() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "nimbus", "", "PreToolUse", json!({ "tool_name": "Bash", "tool_input": { "command": "x" } }), now);
+        at(&mut m, "nimbus", "", "Notification", json!({ "message": "Proceed?" }), now);
+        let o = m.overview().unwrap();
+        assert_eq!((o.orb, o.heading.as_str()), (Orb::Waiting, "Proceed?"));
+        assert_eq!(o.older, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_other_sessions_follow_most_urgent_first() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        at(&mut m, "calm", "", "SessionStart", json!({}), now);
+        at(&mut m, "coucou-windows", "codex", "PreToolUse", json!({ "tool_name": "Bash" }), now);
+        at(&mut m, "coucou-windows", "codex", "Stop", json!({}), now);
+        at(&mut m, "nimbus", "", "PreToolUse", json!({ "tool_name": "Bash" }), now);
+        let o = m.overview().unwrap();
+        assert_eq!(o.project, "nimbus");
+        assert_eq!(o.others, vec![
+            (Orb::Finished, "Codex · coucou-windows · fertig".to_string()),
+            (Orb::Idle, "Claude Code · calm · ruhig".to_string()),
+        ]);
     }
 }
