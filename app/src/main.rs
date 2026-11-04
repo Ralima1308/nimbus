@@ -3,18 +3,21 @@
 // a state (still, idle, working, waiting); the pointer over the island opens
 // it with a spring. Outside the island the window lets every click through,
 // and it never takes the keyboard. Hook events come in from nimbus-hook over
-// the relay pipe (pipe.rs) and set the orb's state.
+// the relay pipe (pipe.rs); the island's state (state.rs) turns them into the
+// orb's state and hides the island when nothing has happened for a while.
 //
-//   nimbus-proto.exe [--state still|idle|working|waiting] [--open] [--no-poll]
+//   nimbus-proto.exe [--state still|idle|working|waiting|error|finished] [--open] [--no-poll]
+//
+// --state and --open fix the orb and the island for measuring.
 //
 // The renderer comes from SLINT_BACKEND (README); skia-software is the default.
 
 // No console window next to the island.
 #![windows_subsystem = "windows"]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::winit_030::winit::platform::windows::WindowExtWindows;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,34 +31,70 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 mod log;
 mod pipe;
+mod state;
 
 slint::include_modules!();
 
 const PANEL_W: f32 = 720.0;
 
-/// What the island does with a hook event until it has cards: the orb follows
-/// the turn, and a permission request is declined at once, so the agent asks in
-/// its terminal straight away.
-fn on_hook(ui: &Island, event: pipe::Event) {
-    let pipe::Event::Hook(payload) = event else { return };
-    match payload.get("hook_event_name").and_then(|v| v.as_str()).unwrap_or_default() {
-        "UserPromptSubmit" | "PreToolUse" => ui.set_state(OrbState::Working),
-        "Stop" | "SessionEnd" => ui.set_state(OrbState::Idle),
-        "PermissionRequest" => {
-            if let Some(id) = payload.get("request_id").and_then(|v| v.as_str()) {
-                pipe::decline(id);
-            }
-        }
-        _ => {}
-    }
+thread_local! {
+    /// The island's state. Only the UI thread touches it.
+    static MODEL: RefCell<state::Model> = RefCell::new(state::Model::new());
+    /// Wakes the model at its next deadline: one single-shot timer, so an
+    /// island with nothing pending asks for no wake-ups at all.
+    static WAKE: Timer = Timer::default();
+    /// The orb fixed by --state, for measuring.
+    static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
 }
 
-fn arg_state(args: &[String]) -> OrbState {
-    match args.iter().position(|a| a == "--state").and_then(|i| args.get(i + 1)).map(String::as_str) {
-        Some("still") => OrbState::Still,
-        Some("working") => OrbState::Working,
-        Some("waiting") => OrbState::Waiting,
-        _ => OrbState::Idle,
+/// Shows the model on the island and arms the timer for its next deadline.
+fn apply(ui: &Island) {
+    let (orb, view, due) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline()));
+    ui.set_state(FIXED.get().unwrap_or(match orb {
+        state::Orb::Idle => OrbState::Idle,
+        state::Orb::Finished => OrbState::Finished,
+        state::Orb::Working => OrbState::Working,
+        state::Orb::Error => OrbState::Error,
+        state::Orb::Waiting => OrbState::Waiting,
+    }));
+    ui.set_open(view == state::View::Open);
+    ui.set_shown(view != state::View::Hidden);
+    WAKE.with(|t| match due {
+        Some(at) => {
+            let weak = ui.as_weak();
+            t.start(TimerMode::SingleShot, at.saturating_duration_since(Instant::now()), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                MODEL.with_borrow_mut(|m| m.tick(Instant::now()));
+                apply(&ui);
+            });
+        }
+        None => t.stop(),
+    });
+}
+
+/// A hook event goes to the model. Until the island has cards, a permission
+/// request is declined at once, so the agent asks in its terminal straight away.
+fn on_hook(ui: &Island, event: pipe::Event) {
+    let pipe::Event::Hook(payload) = event else { return };
+    if payload.get("hook_event_name").and_then(|v| v.as_str()) == Some("PermissionRequest") {
+        if let Some(id) = payload.get("request_id").and_then(|v| v.as_str()) {
+            pipe::decline(id);
+        }
+        return;
+    }
+    MODEL.with_borrow_mut(|m| m.on_hook(&payload, Instant::now()));
+    apply(ui);
+}
+
+fn arg_state(args: &[String]) -> Option<OrbState> {
+    match args.iter().position(|a| a == "--state").and_then(|i| args.get(i + 1)).map(String::as_str)? {
+        "still" => Some(OrbState::Still),
+        "idle" => Some(OrbState::Idle),
+        "working" => Some(OrbState::Working),
+        "waiting" => Some(OrbState::Waiting),
+        "error" => Some(OrbState::Error),
+        "finished" => Some(OrbState::Finished),
+        _ => None,
     }
 }
 
@@ -66,9 +105,12 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let island = Island::new()?;
-    island.set_state(arg_state(&args));
+    FIXED.set(arg_state(&args));
     let pinned_open = args.iter().any(|a| a == "--open");
-    island.set_open(pinned_open);
+    if pinned_open {
+        MODEL.with_borrow_mut(|m| m.mouse_entered());
+    }
+    apply(&island);
     island.show()?;
 
     // Top centre of the primary screen.
@@ -114,7 +156,8 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             over.set(inside);
             if !pinned_open {
-                ui.set_open(inside);
+                MODEL.with_borrow_mut(|m| if inside { m.mouse_entered() } else { m.mouse_left(Instant::now()) });
+                apply(&ui);
             }
             ui.window().with_winit_window(|w| {
                 let _ = w.set_cursor_hittest(inside);

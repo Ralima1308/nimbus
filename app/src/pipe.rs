@@ -56,7 +56,7 @@ pub enum Event {
     Hook(Value),
     /// The relay stopped waiting on this request without a decision: a card
     /// still up for it would answer nothing.
-    ApprovalGone(#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2b"))] String),
+    ApprovalGone(#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2c"))] String),
 }
 
 type Sink = Arc<dyn Fn(Event) + Send + Sync>;
@@ -271,7 +271,7 @@ fn send(request_id: &str, reply: Reply, keep: bool) {
 }
 
 /// The island has the card on screen; the long wait may begin.
-#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2b"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2c"))]
 pub fn acknowledge(request_id: &str) {
     send(request_id, Reply::Ack, true);
 }
@@ -284,7 +284,7 @@ pub fn decline(request_id: &str) {
 
 /// The island's Allow / Deny. Only ever a bare word: turning it into the
 /// agent's JSON is nimbus-hook's job.
-#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2b"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2c"))]
 pub fn answer(request_id: &str, decision: &str) {
     let word = match decision {
         "allow" | "always" => "allow",
@@ -297,7 +297,7 @@ pub fn answer(request_id: &str, decision: &str) {
 /// An option picked for a question Claude Code asked. `answers` maps each
 /// question's text to the chosen label, which is the shape AskUserQuestion
 /// takes them in.
-#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2b"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the island's cards come in step 2c"))]
 pub fn answer_question(request_id: &str, answers: &HashMap<String, Value>) {
     log::line(format!("decision id={request_id} answered a question"));
     // One line: the relay reads up to the first newline.

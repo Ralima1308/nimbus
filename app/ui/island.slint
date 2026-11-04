@@ -1,6 +1,6 @@
 // The island at the top of the screen and its orb.
 
-export enum OrbState { still, idle, working, waiting }
+export enum OrbState { still, idle, working, waiting, error, finished }
 
 // The orb, drawn in a square of any size. Only the states that move use
 // animation-tick(), each inside its own `if`: a still orb asks for no
@@ -9,7 +9,7 @@ component Orb inherits Rectangle {
     in property <OrbState> state;
     property <length> core: self.width * 0.56;
 
-    if root.state == OrbState.still || root.state == OrbState.working : Rectangle {
+    if root.state == OrbState.still || root.state == OrbState.working || root.state == OrbState.error : Rectangle {
         width: root.core;
         height: self.width;
         border-radius: self.width / 2;
@@ -66,6 +66,53 @@ component Orb inherits Rectangle {
         opacity: 0.55 + 0.45 * self.pulse;
         background: #f5a524;
     }
+
+    // Something went wrong: the ring turns red and is broken.
+    if root.state == OrbState.error : Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        fill: transparent;
+        stroke: #ff5a52;
+        stroke-width: root.width / 14;
+        stroke-line-cap: round;
+        // From 300 deg round to 240 deg: a gap at the top right.
+        MoveTo {
+            x: 20 + 17 * cos(300deg);
+            y: 20 + 17 * sin(300deg);
+        }
+        ArcTo {
+            x: 20 + 17 * cos(240deg);
+            y: 20 + 17 * sin(240deg);
+            radius-x: 17;
+            radius-y: 17;
+            large-arc: true;
+            sweep: true;
+        }
+    }
+
+    // Done: green, with a check.
+    if root.state == OrbState.finished : Rectangle {
+        width: root.width * 0.86;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #2fbf71;
+    }
+    if root.state == OrbState.finished : Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        fill: transparent;
+        stroke: white;
+        stroke-width: root.width / 11;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        MoveTo { x: 12.5; y: 20.5; }
+        LineTo { x: 17.5; y: 25.5; }
+        LineTo { x: 27.5; y: 14.5; }
+    }
 }
 
 export component Island inherits Window {
@@ -78,6 +125,8 @@ export component Island inherits Window {
 
     in property <OrbState> state: OrbState.idle;
     in property <bool> open: false;
+    // Hidden, the island slides up out of the screen.
+    in property <bool> shown: true;
 
     // The island grows with a little overshoot and folds the same way.
     property <length> island-w: root.open ? 640px : 288px;
@@ -86,7 +135,8 @@ export component Island inherits Window {
 
     Rectangle {
         x: (root.width - root.island-w) / 2;
-        y: 0;
+        y: root.shown ? 0 : -self.height - 2px;
+        animate y { duration: 300ms; easing: ease-in-out; }
         width: root.island-w;
         height: root.island-h;
         background: black;
