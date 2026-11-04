@@ -22,8 +22,9 @@ fn read_from(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// Written beside the file and renamed over it: a crash leaves the last note whole.
-fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Written beside the file and renamed over it: a crash leaves the last version whole.
+/// The settings are written the same way.
+pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

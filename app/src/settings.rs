@@ -1,0 +1,129 @@
+// Nimbus's settings (board "Nimbus · Einstellungen"): %APPDATA%\Nimbus\settings.json,
+// and "Mit Windows starten", which is kept where Windows reads it: the Run key
+// of the current user. Reading it back from there means the switch can never
+// say something the registry does not.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+
+use crate::{log, note};
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Nimbus";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// The clock counts 24 hours (19:30), or 12 with AM/PM.
+    pub clock24: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { clock24: true }
+    }
+}
+
+fn path() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Nimbus").join("settings.json")
+}
+
+/// The settings in a settings.json's text. Anything missing or unreadable
+/// keeps its default.
+pub fn parse(text: &str) -> Settings {
+    let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let defaults = Settings::default();
+    Settings { clock24: value.get("clock24").and_then(Value::as_bool).unwrap_or(defaults.clock24) }
+}
+
+pub fn to_json(settings: &Settings) -> String {
+    serde_json::to_string_pretty(&json!({ "clock24": settings.clock24 })).unwrap_or_default()
+}
+
+pub fn load() -> Settings {
+    std::fs::read_to_string(path()).map(|t| parse(&t)).unwrap_or_default()
+}
+
+pub fn save(settings: &Settings) {
+    if let Err(err) = note::replace(&path(), to_json(settings).as_bytes()) {
+        log::line(format!("could not save the settings: {err}"));
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// This exe, quoted, as the Run key starts it.
+fn command() -> String {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    format!("\"{exe}\"")
+}
+
+/// "Mit Windows starten": the Run key starts this very exe.
+pub fn autostart() -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let mut buffer = [0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if read != 0 {
+        return false;
+    }
+    let len = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..len]).eq_ignore_ascii_case(&command())
+}
+
+pub fn set_autostart(on: bool) {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let result = unsafe {
+        if on {
+            let data = wide(&command());
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                value.as_ptr(),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr())
+        }
+    };
+    // Turning off a value that is not there is fine (2: not found).
+    if result != 0 && !(result == 2 && !on) {
+        log::line(format!("could not change the Run key: error {result}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_broken_settings_keep_their_defaults() {
+        assert_eq!(parse(""), Settings::default());
+        assert_eq!(parse("not json"), Settings::default());
+        assert_eq!(parse(r#"{"clock24": "yes"}"#), Settings::default());
+        assert!(Settings::default().clock24);
+    }
+
+    #[test]
+    fn the_settings_read_back_as_written() {
+        let s = Settings { clock24: false };
+        assert_eq!(parse(&to_json(&s)), s);
+    }
+}

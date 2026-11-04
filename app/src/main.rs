@@ -36,7 +36,9 @@ mod log;
 mod music;
 mod note;
 mod pipe;
+mod settings;
 mod state;
+mod tray;
 
 slint::include_modules!();
 
@@ -48,6 +50,10 @@ thread_local! {
     /// Wakes the model at its next deadline: one single-shot timer, so an
     /// island with nothing pending asks for no wake-ups at all.
     static WAKE: Timer = Timer::default();
+    /// The clock counts 24 hours, as the settings say.
+    static CLOCK24: Cell<bool> = const { Cell::new(true) };
+    /// The settings window, made once and shown from the tray.
+    static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Turns the clock over just after each minute.
     static CLOCK: Timer = Timer::default();
     /// The island's window, for taking and giving back the keyboard.
@@ -115,9 +121,66 @@ fn toggle_note(ui: &Island) {
     });
 }
 
+/// The tray icon's pixels as an image, for the windows' icon.
+fn app_icon() -> Image {
+    let bgra = tray::icon_pixels();
+    let rgba: Vec<u8> = bgra.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, 16, 16))
+}
+
+/// The settings window, made on its first use.
+fn settings_window(island: &Island) -> Option<SettingsWindow> {
+    SETTINGS.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            let window = SettingsWindow::new().ok()?;
+            window.set_app_icon(app_icon());
+            window.set_clock24(CLOCK24.get());
+            let island_weak = island.as_weak();
+            window.on_clock24_toggled(move |on| {
+                CLOCK24.set(on);
+                settings::save(&settings::Settings { clock24: on });
+                if let Some(ui) = island_weak.upgrade() {
+                    tick_clock(&ui);
+                }
+            });
+            let weak = window.as_weak();
+            window.on_autostart_toggled(move |on| {
+                settings::set_autostart(on);
+                if let Some(w) = weak.upgrade() {
+                    w.set_autostart(settings::autostart());
+                }
+            });
+            let weak = window.as_weak();
+            window.on_drag(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.window().with_winit_window(|winit| {
+                        let _ = winit.drag_window();
+                    });
+                }
+            });
+            let weak = window.as_weak();
+            window.on_close_window(move || {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+            });
+            *slot = Some(window);
+        }
+        slot.as_ref().map(|w| w.clone_strong())
+    })
+}
+
+/// "Einstellungen" in the tray, or a double-click on its icon.
+fn show_settings(island: &Island) {
+    let Some(window) = settings_window(island) else { return };
+    window.set_autostart(settings::autostart());
+    let _ = window.show();
+    window.window().with_winit_window(|w| w.focus_window());
+}
+
 /// Shows the time and wakes again just after the next minute begins.
 fn tick_clock(ui: &Island) {
-    let (time, next) = clock::now();
+    let (time, next) = clock::now(CLOCK24.get());
     ui.set_clock(time.into());
     let weak = ui.as_weak();
     CLOCK.with(|t| {
@@ -326,7 +389,22 @@ fn main() -> Result<(), slint::PlatformError> {
         MODEL.with_borrow_mut(|m| m.mouse_entered());
     }
     wire_card(&island);
+    CLOCK24.set(settings::load().clock24);
     tick_clock(&island);
+    let weak_tray = island.as_weak();
+    tray::start(move |action| {
+        let _ = weak_tray.upgrade_in_event_loop(move |ui| match action {
+            tray::Action::Settings => show_settings(&ui),
+            tray::Action::Quit => {
+                // A note still open keeps what was typed last.
+                if NOTE_KEYS.get() {
+                    save_note(&ui);
+                }
+                tray::remove();
+                let _ = slint::quit_event_loop();
+            }
+        });
+    });
     island.on_dnd_for({
         let weak = island.as_weak();
         move |minutes| {
