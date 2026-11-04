@@ -1,0 +1,111 @@
+﻿; Nimbus's installer: per user, without admin rights, into
+; %LOCALAPPDATA%\Programs\Nimbus. NSIS 3.11 (Tauri's download, zlib licence),
+; called by scripts\release.ps1, or by hand from the repository:
+;
+;   makensis /DVERSION=<app\Cargo.toml's version> /DRELEASE=<target\release> installer\nimbus.nsi
+;
+; It writes <target\release>\installer\Nimbus_<version>_x64-setup.exe. /S
+; installs silently and does not start Nimbus. The uninstaller keeps the user's
+; data: %APPDATA%\Nimbus (settings, note) and %LOCALAPPDATA%\Nimbus (log, the
+; relay the agents' hooks run).
+
+!ifndef VERSION | RELEASE
+  !error "makensis /DVERSION=<version> /DRELEASE=<target\release> installer\nimbus.nsi"
+!endif
+
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include FileFunc.nsh
+
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Nimbus"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+; The installer is 32-bit: sysnative gives it the 64-bit PowerShell, not the
+; 32-bit one in SysWOW64.
+!define POWERSHELL '"$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command'
+
+; makensis does not make the output folder itself.
+!system 'if not exist "${RELEASE}\installer" mkdir "${RELEASE}\installer"'
+
+Name "Nimbus"
+OutFile "${RELEASE}\installer\Nimbus_${VERSION}_x64-setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\Nimbus"
+
+!define MUI_ICON "..\app\nimbus.ico"
+!define MUI_UNICON "..\app\nimbus.ico"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\nimbus.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Nimbus starten"
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "German"
+
+; Stops every nimbus.exe of this session and waits until it is gone: the
+; island holds its files, and a running one holds the package identity.
+!macro StopNimbus
+  DetailPrint "Nimbus beenden"
+  nsExec::ExecToLog '${POWERSHELL} "Get-Process nimbus -ErrorAction SilentlyContinue | Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId) | Stop-Process -Force -PassThru | Wait-Process -Timeout 10"'
+  Pop $0
+!macroend
+
+Section
+  !insertmacro StopNimbus
+  SetOutPath "$INSTDIR"
+  File "${RELEASE}\nimbus.exe"
+  File "${RELEASE}\nimbus-hook.exe"
+  ; The sparse package names this logo; Windows reads it from the install folder.
+  SetOutPath "$INSTDIR\Assets"
+  File "..\app\identity\package\Assets\logo.png"
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\Nimbus.lnk" "$INSTDIR\nimbus.exe"
+
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Nimbus"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Nimbus"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\nimbus.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
+
+  ; The package identity over the install folder, as scripts\register-identity.ps1
+  ; does it over target\release: an older registration goes first. Without the
+  ; certificate CN=Nimbus trusted on this PC Windows refuses the package; Nimbus
+  ; then runs without identity, and the install still succeeds.
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\nimbus-identity.msix" "..\app\identity\nimbus-identity.msix"
+  DetailPrint "Paketidentität registrieren"
+  nsExec::ExecToLog '${POWERSHELL} "Get-AppxPackage Nimbus.Windows | Remove-AppxPackage; Add-AppxPackage -Path \"$PLUGINSDIR\nimbus-identity.msix\" -ExternalLocation \"$INSTDIR\""'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Paketidentität nicht registriert: Nimbus läuft ohne Identität (Zertifikat CN=Nimbus nicht vertraut?)"
+  ${EndIf}
+SectionEnd
+
+Section "Uninstall"
+  !insertmacro StopNimbus
+  ; Only the registration over this folder: one over a development build stays.
+  ; Get-AppxPackage's InstallLocation is the package's folder in WindowsApps;
+  ; the folder it was registered over is the Package's EffectiveExternalPath.
+  DetailPrint "Paketidentität entfernen"
+  nsExec::ExecToLog '${POWERSHELL} "[void][Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]; $$pm = New-Object Windows.Management.Deployment.PackageManager; Get-AppxPackage Nimbus.Windows | Where-Object { $$pm.FindPackageForUser([string]::Empty, $$_.PackageFullName).EffectiveExternalPath -eq \"$INSTDIR\" } | Remove-AppxPackage"'
+  Pop $0
+  Delete "$INSTDIR\nimbus.exe"
+  Delete "$INSTDIR\nimbus-hook.exe"
+  Delete "$INSTDIR\Assets\logo.png"
+  RMDir "$INSTDIR\Assets"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\Nimbus.lnk"
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegValue HKCU "${RUN_KEY}" "Nimbus"
+SectionEnd
