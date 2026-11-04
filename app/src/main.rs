@@ -30,6 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 mod clock;
+mod hotkeys;
 mod log;
 mod music;
 mod pipe;
@@ -92,9 +93,14 @@ fn orb_state(orb: state::Orb) -> OrbState {
 
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
-    let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded()));
+    let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
+    ui.set_dnd(matches!(folded, state::Folded::Dnd(_)));
+    if let state::Folded::Dnd(minutes) = &folded {
+        ui.set_dnd_left(minutes.map(|m| format!("{m} min")).unwrap_or_default().into());
+    }
     let (line_state, line, song_line) = match folded {
+        state::Folded::Dnd(_) => (state::Orb::Idle, String::new(), String::new()),
         state::Folded::Session(orb, line) => (orb, line, String::new()),
         state::Folded::Song(song) => (state::Orb::Idle, String::new(), song),
         state::Folded::Clock => (state::Orb::Idle, String::new(), String::new()),
@@ -272,6 +278,33 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     wire_card(&island);
     tick_clock(&island);
+    island.on_dnd_for({
+        let weak = island.as_weak();
+        move |minutes| {
+            let Some(ui) = weak.upgrade() else { return };
+            act(&ui, |m, now| {
+                let dnd = match minutes {
+                    0 => state::Dnd::Endless,
+                    n => state::Dnd::Until(now + Duration::from_secs(n as u64 * 60)),
+                };
+                m.set_dnd(dnd, now)
+            });
+        }
+    });
+    island.on_dnd_off({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                act(&ui, |m, now| m.set_dnd(state::Dnd::Off, now));
+            }
+        }
+    });
+    let weak_keys = island.as_weak();
+    hotkeys::start(move |key| {
+        let _ = weak_keys.upgrade_in_event_loop(move |ui| match key {
+            hotkeys::Key::DoNotDisturb => act(&ui, |m, now| m.toggle_dnd(now)),
+        });
+    });
     island.on_previous(|| music::control(music::Action::Previous));
     island.on_play_pause(|| music::control(music::Action::PlayPause));
     island.on_next(|| music::control(music::Action::Next));

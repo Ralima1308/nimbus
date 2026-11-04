@@ -158,6 +158,32 @@ component Pill inherits Rectangle {
     }
 }
 
+// A crescent moon: do not disturb. Filled, or as an outline for a button at rest.
+component Moon inherits Path {
+    in property <color> ink;
+    in property <bool> outline;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.outline ? transparent : root.ink;
+    stroke: root.outline ? root.ink : transparent;
+    stroke-width: root.outline ? 1.8px : 0;
+    stroke-line-join: round;
+    commands: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z";
+}
+
+// A round grey button at the top right of the open island; white while on.
+component HeaderButton inherits Rectangle {
+    in property <bool> on;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: root.on ? #f5f6f8 : touch.has-hover ? #2a2d33 : #1d1f23;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 // A button of Spotify's bar: 0 back, 1 play, 2 pause, 3 forward. Play and
 // pause sit on a white disc, the others are bare.
 component MediaButton inherits Rectangle {
@@ -267,6 +293,19 @@ export component Island inherits Window {
     callback play-pause();
     callback next();
 
+    // Do not disturb: on, the minutes left ("24 min", empty without an end),
+    // and the picker of the open island, closed whenever the island folds.
+    in property <bool> dnd;
+    in property <string> dnd-left;
+    in-out property <bool> dnd-picking;
+    callback dnd-for(int);
+    callback dnd-off();
+    changed open => {
+        if !self.open {
+            self.dnd-picking = false;
+        }
+    }
+
     // The island grows with a little overshoot and folds the same way.
     property <length> island-w: root.open ? 640px : 288px;
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
@@ -297,7 +336,13 @@ export component Island inherits Window {
             spacing: 6px;
             opacity: root.open ? 0 : 1;
             animate opacity { duration: 150ms; }
-            if root.line == "" && root.song-line != "" : Rectangle {
+            if root.dnd : Moon {
+                y: (32px - 16px) / 2;
+                width: 16px;
+                height: 16px;
+                ink: #f5f6f8;
+            }
+            if !root.dnd && root.line == "" && root.song-line != "" : Rectangle {
                 y: (32px - 6px) / 2;
                 width: 6px;
                 height: 6px;
@@ -306,8 +351,9 @@ export component Island inherits Window {
             }
             Text {
                 vertical-alignment: center;
-                text: root.line != "" ? root.line : root.song-line != "" ? root.song-line : root.clock;
-                color: root.line == "" ? #f5f6f8
+                text: root.dnd ? root.dnd-left
+                    : root.line != "" ? root.line : root.song-line != "" ? root.song-line : root.clock;
+                color: root.dnd || root.line == "" ? #f5f6f8
                     : root.line-state == OrbState.waiting ? #fbc06a
                     : root.line-state == OrbState.finished ? #86efac
                     : root.line-state == OrbState.error ? #ff8a84
@@ -390,10 +436,11 @@ export component Island inherits Window {
 
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
-        if root.card == CardKind.none && root.ov-other != "" : HorizontalLayout {
+        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px;
-            width: parent.width - 140px;
+            // Clear of the buttons at the top right.
+            width: parent.width - 112px - 60px;
             height: 15px;
             spacing: 8px;
             opacity: root.open ? 1 : 0;
@@ -417,7 +464,109 @@ export component Island inherits Window {
                 overflow: elide;
             }
         }
-        if root.card == CardKind.none : Rectangle {
+        // Open, the buttons at the top right: do not disturb (board "Nimbus ·
+        // Notiz und Nicht stören"). White while its view is up.
+        if root.card == CardKind.none : HeaderButton {
+            x: parent.width - 18px - 26px;
+            y: 9px;
+            on: root.dnd || root.dnd-picking;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: 220ms; }
+            clicked => {
+                if root.dnd {
+                    root.dnd-off();
+                } else {
+                    root.dnd-picking = !root.dnd-picking;
+                }
+            }
+            Moon {
+                x: (parent.width - 14px) / 2;
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                ink: parent.on ? #0b0c0e : #c9ccd2;
+                outline: !parent.on;
+            }
+        }
+
+        // Do not disturb: how long, or how long still.
+        if root.card == CardKind.none && (root.dnd || root.dnd-picking) : Rectangle {
+            x: 12px;
+            y: 42px;
+            width: 616px;
+            height: 106px;
+            border-radius: 16px;
+            background: #141518;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: 220ms; }
+
+            Moon {
+                x: 22px + (58px - 34px) / 2;
+                y: 24px + (58px - 34px) / 2;
+                width: 34px;
+                height: 34px;
+                ink: #f5f6f8;
+            }
+            Text {
+                x: 100px;
+                y: 20px;
+                width: parent.width - 118px;
+                text: !root.dnd ? "Nicht stören" : root.dnd-left == "" ? "Nicht stören · ohne Ende" : "Nicht stören · noch " + root.dnd-left;
+                color: #8e939c;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+            Text {
+                x: 100px;
+                y: 38px;
+                width: parent.width - 118px;
+                text: root.dnd ? "Karten gehen ans Terminal" : "Wie lange?";
+                color: #f5f6f8;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if !root.dnd : HorizontalLayout {
+                x: 100px;
+                y: parent.height - 18px - 28px;
+                width: parent.width - 118px;
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+                Pill {
+                    text: "15 min";
+                    clicked => { root.dnd-for(15); }
+                }
+                Pill {
+                    text: "30 min";
+                    clicked => { root.dnd-for(30); }
+                }
+                Pill {
+                    text: "1 Std.";
+                    clicked => { root.dnd-for(60); }
+                }
+                Pill {
+                    text: "Unbegrenzt";
+                    clicked => { root.dnd-for(0); }
+                }
+            }
+            if root.dnd : HorizontalLayout {
+                x: 100px;
+                y: parent.height - 18px - 28px;
+                width: parent.width - 118px;
+                height: 28px;
+                alignment: end;
+                Pill {
+                    text: "Ausschalten";
+                    fill: #3b9eff;
+                    ink: #0b0c0e;
+                    strong: true;
+                    clicked => { root.dnd-off(); }
+                }
+            }
+        }
+
+        if root.card == CardKind.none && !root.dnd && !root.dnd-picking : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -624,6 +773,10 @@ export component Island inherits Window {
             width: root.open ? 58px : 22px;
             height: self.width;
             state: root.state;
+            // Do not disturb: pale when folded; open, its card shows the moon instead.
+            opacity: !root.dnd && !(root.open && root.dnd-picking && root.card == CardKind.none) ? 1
+                : root.open && root.card == CardKind.none ? 0 : 0.45;
+            animate opacity { duration: 220ms; }
             animate x, y, width { duration: 420ms; easing: cubic-bezier(0.3, 1.25, 0.4, 1); }
         }
     }

@@ -292,15 +292,46 @@ pub struct Model {
     seq: u64,
     /// What Spotify has loaded, if anything.
     song: Option<Song>,
+    dnd: Dnd,
+    /// When the minutes left of do not disturb drop by one, for the island's count.
+    dnd_minute_at: Option<Instant>,
 }
 
-/// What stands in the middle of the folded island (board "Nimbus · Musik",
-/// E1): the session's line, else the song that plays, else the clock.
+/// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
+/// island/dnd.ts): no cards and no reveals; permission requests go straight to
+/// their terminal. The orb still follows the sessions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dnd {
+    Off,
+    Until(Instant),
+    Endless,
+}
+
+/// What stands in the middle of the folded island: do not disturb first (the
+/// board "Nimbus · Notiz und Nicht stören"), then the session's line, then the
+/// song that plays, then the clock (board "Nimbus · Musik", E1).
 #[derive(Debug, PartialEq)]
 pub enum Folded {
+    /// The minutes left, None without an end.
+    Dnd(Option<u64>),
     Session(Orb, String),
     Song(String),
     Clock,
+}
+
+/// Whole minutes left until `at`, rounded up: "24 min" until the 24th has passed.
+fn minutes_left(at: Instant, now: Instant) -> u64 {
+    at.saturating_duration_since(now).as_millis().div_ceil(60_000) as u64
+}
+
+/// The next moment the minutes left until `at` drop by one.
+fn next_minute(at: Instant, now: Instant) -> Option<Instant> {
+    let left = at.saturating_duration_since(now);
+    if left.is_zero() {
+        return None;
+    }
+    let into = left.as_millis() % 60_000;
+    Some(now + Duration::from_millis(if into == 0 { 60_000 } else { into as u64 }))
 }
 
 impl Model {
@@ -308,7 +339,55 @@ impl Model {
     /// greeting, it hides only after the pointer has left it or an event has
     /// brought it back.
     pub fn new() -> Self {
-        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None, seq: 0, song: None }
+        Model {
+            sessions: HashMap::new(),
+            view: View::Compact,
+            hide_at: None,
+            hovered: false,
+            card: None,
+            seq: 0,
+            song: None,
+            dnd: Dnd::Off,
+            dnd_minute_at: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dnd(&self) -> Dnd {
+        self.dnd
+    }
+
+    /// Turns do not disturb on (a duration from the picker, or without an end)
+    /// or off. Turning it on hands a waiting card back to its terminal and
+    /// folds the island.
+    pub fn set_dnd(&mut self, dnd: Dnd, now: Instant) -> Vec<Reply> {
+        self.dnd = dnd;
+        self.dnd_minute_at = match dnd {
+            Dnd::Until(at) => next_minute(at, now),
+            _ => None,
+        };
+        if dnd == Dnd::Off {
+            return vec![];
+        }
+        let replies = self.card.as_ref().map(|c| vec![Reply::Decline(c.request_id.clone())]).unwrap_or_default();
+        self.end_card(now);
+        self.hovered = false;
+        self.fold(now);
+        replies
+    }
+
+    /// Ctrl+Alt+F: on without an end, or off.
+    pub fn toggle_dnd(&mut self, now: Instant) -> Vec<Reply> {
+        let next = if self.dnd == Dnd::Off { Dnd::Endless } else { Dnd::Off };
+        self.set_dnd(next, now)
+    }
+
+    /// The minutes do not disturb has left, None without an end or when off.
+    pub fn dnd_minutes(&self, now: Instant) -> Option<u64> {
+        match self.dnd {
+            Dnd::Until(at) => Some(minutes_left(at, now)),
+            _ => None,
+        }
     }
 
     /// Spotify's song changed, started, paused, or went away.
@@ -321,7 +400,10 @@ impl Model {
         self.song.as_ref()
     }
 
-    pub fn folded(&self) -> Folded {
+    pub fn folded(&self, now: Instant) -> Folded {
+        if self.dnd != Dnd::Off {
+            return Folded::Dnd(self.dnd_minutes(now));
+        }
         if let Some((orb, line)) = self.line() {
             return Folded::Session(orb, line);
         }
@@ -402,10 +484,18 @@ impl Model {
 
     /// The next moment `tick` has something to do, if any.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.sessions.values().filter_map(|s| s.idle_at).chain(self.hide_at).min()
+        self.sessions.values().filter_map(|s| s.idle_at).chain(self.hide_at).chain(self.dnd_minute_at).min()
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if let Dnd::Until(at) = self.dnd {
+            if at <= now {
+                self.dnd = Dnd::Off;
+                self.dnd_minute_at = None;
+            } else if self.dnd_minute_at.is_some_and(|m| m <= now) {
+                self.dnd_minute_at = next_minute(at, now);
+            }
+        }
         for s in self.sessions.values_mut() {
             if s.idle_at.is_some_and(|at| at <= now) {
                 s.idle_at = None;
@@ -451,7 +541,8 @@ impl Model {
     /// A hidden island comes back folded and hides again a minute later. One
     /// that is on screen keeps its countdown.
     fn reveal(&mut self, now: Instant) {
-        if self.view != View::Hidden {
+        // Do not disturb: the orb changes, the island stays put.
+        if self.view != View::Hidden || self.dnd != Dnd::Off {
             return;
         }
         self.view = View::Compact;
@@ -668,7 +759,11 @@ impl Model {
         // An agent the relay does not wait on, or a second request while a
         // card is up: a card would leave someone looking at a request nobody
         // can answer.
-        if !DECIDING_AGENTS.contains(&key.0.as_str()) || self.card.as_ref().is_some_and(|c| c.request_id != id) {
+        // Do not disturb: no card on a screen others may be watching.
+        if !DECIDING_AGENTS.contains(&key.0.as_str())
+            || self.dnd != Dnd::Off
+            || self.card.as_ref().is_some_and(|c| c.request_id != id)
+        {
             return vec![Reply::Decline(id.to_string())];
         }
         let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("Tool");
@@ -1438,16 +1533,16 @@ mod tests {
     #[test]
     fn a_playing_song_stands_where_the_clock_is() {
         let mut m = Model::new();
-        assert_eq!(m.folded(), Folded::Clock);
+        assert_eq!(m.folded(Instant::now()), Folded::Clock);
         m.set_song(song(true));
-        assert_eq!(m.folded(), Folded::Song("Kids · MGMT".into()));
+        assert_eq!(m.folded(Instant::now()), Folded::Song("Kids · MGMT".into()));
     }
 
     #[test]
     fn a_paused_song_leaves_the_clock() {
         let mut m = Model::new();
         m.set_song(song(false));
-        assert_eq!(m.folded(), Folded::Clock);
+        assert_eq!(m.folded(Instant::now()), Folded::Clock);
         assert!(m.song().is_some(), "the open island's bar still has it");
     }
 
@@ -1457,18 +1552,106 @@ mod tests {
         let mut m = Model::new();
         m.set_song(song(true));
         tool(&mut m, "a", "PreToolUse", "Edit", json!({ "file_path": "C:\\x\\state.rs" }), now);
-        assert_eq!(m.folded(), Folded::Session(Orb::Working, "Edit · state.rs".into()));
+        assert_eq!(m.folded(Instant::now()), Folded::Session(Orb::Working, "Edit · state.rs".into()));
         event(&mut m, "Interrupt", "a", now);
-        assert_eq!(m.folded(), Folded::Song("Kids · MGMT".into()));
+        assert_eq!(m.folded(Instant::now()), Folded::Song("Kids · MGMT".into()));
     }
 
     #[test]
     fn a_song_without_an_artist_shows_its_title_alone() {
         let mut m = Model::new();
         m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true }));
-        assert_eq!(m.folded(), Folded::Song("Advertisement".into()));
+        assert_eq!(m.folded(Instant::now()), Folded::Song("Advertisement".into()));
         m.set_song(None);
-        assert_eq!(m.folded(), Folded::Clock);
+        assert_eq!(m.folded(Instant::now()), Folded::Clock);
         assert!(m.song().is_none());
+    }
+
+    #[test]
+    fn do_not_disturb_counts_its_minutes_down_and_ends() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Until(now + Duration::from_secs(15 * 60)), now);
+        assert_eq!(m.folded(now), Folded::Dnd(Some(15)));
+        // One wake-up per minute, when the count drops.
+        let first = m.next_deadline().unwrap();
+        assert_eq!(first, now + Duration::from_secs(60));
+        m.tick(first);
+        assert_eq!(m.folded(first), Folded::Dnd(Some(14)));
+        assert_eq!(m.next_deadline(), Some(first + Duration::from_secs(60)));
+        let end = now + Duration::from_secs(15 * 60);
+        m.tick(end);
+        assert_eq!(m.dnd(), Dnd::Off);
+        assert_eq!(m.folded(end), Folded::Clock);
+        assert_eq!(m.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_count_rounds_up_to_the_minute() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Until(now + Duration::from_secs(23 * 60 + 30)), now);
+        assert_eq!(m.folded(now), Folded::Dnd(Some(24)));
+        assert_eq!(m.next_deadline(), Some(now + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn do_not_disturb_stands_before_the_session_and_the_song() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(song(true));
+        event(&mut m, "PreToolUse", "a", now);
+        m.set_dnd(Dnd::Endless, now);
+        assert_eq!(m.folded(now), Folded::Dnd(None));
+        assert_eq!(m.orb(), Orb::Working, "the orb still follows the session");
+        m.set_dnd(Dnd::Off, now);
+        assert!(matches!(m.folded(now), Folded::Session(Orb::Working, _)));
+    }
+
+    #[test]
+    fn do_not_disturb_sends_permission_requests_to_the_terminal() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Endless, now);
+        assert_eq!(bash(&mut m, "r1", now), vec![Reply::Decline("r1".into())]);
+        assert!(m.card().is_none());
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn turning_it_on_hands_the_waiting_card_back_and_folds() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        m.mouse_entered();
+        assert_eq!(m.set_dnd(Dnd::Endless, now), vec![Reply::Decline("r1".into())]);
+        assert!(m.card().is_none());
+        assert_eq!(m.orb(), Orb::Working);
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn do_not_disturb_brings_no_hidden_island_back() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        m.set_dnd(Dnd::Endless, now + HIDE_AFTER);
+        event(&mut m, "PreToolUse", "a", now + HIDE_AFTER);
+        event(&mut m, "Stop", "a", now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn the_shortcut_turns_it_on_without_an_end_and_off_again() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.toggle_dnd(now);
+        assert_eq!(m.dnd(), Dnd::Endless);
+        m.toggle_dnd(now);
+        assert_eq!(m.dnd(), Dnd::Off);
+        m.set_dnd(Dnd::Until(now + Duration::from_secs(60)), now);
+        m.toggle_dnd(now);
+        assert_eq!(m.dnd(), Dnd::Off);
     }
 }
