@@ -75,10 +75,23 @@ pub struct Card {
     pub agent: &'static str,
     pub project: String,
     pub ask: Ask,
+    /// What the folded island says while a permission card waits: "npm test ausführen?".
+    asks: String,
     /// Since when the current question or request is on screen.
     shown_at: Instant,
     /// "Später": folded without an answer.
     folded: bool,
+}
+
+impl Card {
+    /// The folded island's line while this card waits: the permission asked
+    /// for, or the question on screen.
+    fn waiting_line(&self) -> String {
+        match &self.ask {
+            Ask::Approval(_) => self.asks.clone(),
+            Ask::Questions { list, index, .. } => one_line(&list[*index].text, 60),
+        }
+    }
 }
 
 fn agent_name(tag: &str) -> &'static str {
@@ -89,9 +102,36 @@ fn agent_name(tag: &str) -> &'static str {
     }
 }
 
+fn last_component(path: &str) -> &str {
+    path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default()
+}
+
 fn project_name(cwd: &str) -> String {
-    let name = cwd.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default();
+    let name = last_component(cwd);
     if name.is_empty() { "Session".to_string() } else { name.to_string() }
+}
+
+/// Text on one line, at most `max` characters (the island elides it further).
+fn one_line(text: &str, max: usize) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+/// The tools whose PostToolUse means a file was written.
+const WRITE_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/// What a tool does, short, as the folded island shows it: "Edit · island.ts",
+/// "Bash · cargo test" (hooks.ts stepLabel, with the tool's own name as on the
+/// mockup).
+fn step_label(tool: &str, input: &Value) -> String {
+    let field = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let target = field("command")
+        .map(|c| one_line(c, 40))
+        .or_else(|| field("path").or_else(|| field("file_path")).map(|p| last_component(p).to_string()))
+        .or_else(|| field("query").map(|q| one_line(q, 40)));
+    match target {
+        Some(t) => format!("{tool} · {t}"),
+        None => tool.to_string(),
+    }
 }
 
 fn approval_target(tool: &str, input: &Value) -> String {
@@ -160,6 +200,20 @@ struct Session {
     orb: Orb,
     /// When "finished" goes back to idle; set by Stop, dropped by the next turn.
     idle_at: Option<Instant>,
+    /// What it does now: the prompt, then each tool with its target.
+    step: String,
+    /// The files this turn wrote, by path.
+    files: Vec<String>,
+    /// What a Notification that waits for you said.
+    asks: String,
+    /// When it last heard an event: of two equally urgent sessions, the newer shows.
+    seq: u64,
+}
+
+impl Session {
+    fn new() -> Self {
+        Session { orb: Orb::Idle, idle_at: None, step: String::new(), files: Vec::new(), asks: String::new(), seq: 0 }
+    }
 }
 
 pub struct Model {
@@ -172,6 +226,8 @@ pub struct Model {
     hovered: bool,
     /// One card, one request: a second request goes back to its terminal.
     card: Option<Card>,
+    /// Counts events, for `Session::seq`.
+    seq: u64,
 }
 
 impl Model {
@@ -179,11 +235,33 @@ impl Model {
     /// greeting, it hides only after the pointer has left it or an event has
     /// brought it back.
     pub fn new() -> Self {
-        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None }
+        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None, seq: 0 }
     }
 
     pub fn orb(&self) -> Orb {
         self.sessions.values().map(|s| s.orb).max_by_key(|o| o.urgency()).unwrap_or(Orb::Idle)
+    }
+
+    /// The line the folded island shows in place of the clock, with the state
+    /// it belongs to: the session the orb shows (the newer of two equally
+    /// urgent ones). None while that session is idle.
+    pub fn line(&self) -> Option<(Orb, String)> {
+        let (key, s) = self.sessions.iter().max_by_key(|(_, s)| (s.orb.urgency(), s.seq))?;
+        let text = match s.orb {
+            Orb::Idle => return None,
+            Orb::Working => s.step.clone(),
+            Orb::Waiting => match &self.card {
+                Some(card) if &card.key == key => card.waiting_line(),
+                _ => s.asks.clone(),
+            },
+            Orb::Finished => match s.files.len() {
+                0 => "Fertig".to_string(),
+                1 => "Fertig · 1 Datei".to_string(),
+                n => format!("Fertig · {n} Dateien"),
+            },
+            Orb::Error => "Fehlgeschlagen".to_string(),
+        };
+        (!text.is_empty()).then_some((s.orb, text))
     }
 
     pub fn view(&self) -> View {
@@ -387,9 +465,32 @@ impl Model {
         // The events that start or carry on a turn make the session if it is
         // new; the others only change a session that is already there.
         if matches!(name, "SessionStart" | "UserPromptSubmit" | "PreToolUse") {
-            self.sessions.entry(key.clone()).or_insert(Session { orb: Orb::Idle, idle_at: None });
+            self.sessions.entry(key.clone()).or_insert_with(Session::new);
         }
         let Some(session) = self.sessions.get_mut(&key) else { return replies };
+        self.seq += 1;
+        session.seq = self.seq;
+
+        // What the folded island says about the session.
+        let tool = text("tool_name");
+        let input = payload.get("tool_input").unwrap_or(&Value::Null);
+        match name {
+            "UserPromptSubmit" => {
+                session.step = one_line(text("prompt"), 60);
+                session.files.clear();
+                session.asks.clear();
+            }
+            "PreToolUse" => session.step = step_label(if tool.is_empty() { "Tool" } else { tool }, input),
+            "PostToolUse" if WRITE_TOOLS.contains(&tool) => {
+                if let Some(path) = input.get("file_path").and_then(Value::as_str) {
+                    if !session.files.iter().any(|f| f == path) {
+                        session.files.push(path.to_string());
+                    }
+                }
+            }
+            "Notification" => session.asks = one_line(text("message"), 60),
+            _ => {}
+        }
 
         // The orb's new state for this session, and whether a hidden island
         // comes back for it.
@@ -444,7 +545,11 @@ impl Model {
             }
             None => Ask::Approval(approval_target(tool, input)),
         };
-        let session = self.sessions.entry(key.clone()).or_insert(Session { orb: Orb::Idle, idle_at: None });
+        let asks = match input.get("command").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()) {
+            Some(command) => format!("{} ausführen?", one_line(command, 40)),
+            None => format!("{}?", step_label(tool, input)),
+        };
+        let session = self.sessions.entry(key.clone()).or_insert_with(Session::new);
         session.orb = Orb::Waiting;
         session.idle_at = None;
         self.card = Some(Card {
@@ -453,6 +558,7 @@ impl Model {
             project: project_name(payload.get("cwd").and_then(Value::as_str).unwrap_or_default()),
             key,
             ask,
+            asks,
             shown_at: now,
             folded: false,
         });
@@ -963,5 +1069,131 @@ mod tests {
         m.tick(now + HIDE_AFTER);
         bash(&mut m, "r1", now + HIDE_AFTER);
         assert_eq!(m.view(), View::Open);
+    }
+
+    fn tool(m: &mut Model, session: &str, name: &str, tool: &str, input: Value, now: Instant) {
+        m.on_hook(&json!({ "hook_event_name": name, "session_id": session, "tool_name": tool, "tool_input": input }), now);
+    }
+
+    #[test]
+    fn an_idle_island_shows_the_clock() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        assert_eq!(m.line(), None);
+        event(&mut m, "SessionStart", "a", now);
+        assert_eq!(m.line(), None);
+    }
+
+    #[test]
+    fn a_prompt_shows_on_one_line_until_the_first_tool() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.on_hook(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "Run\n  the   tests" }), now);
+        assert_eq!(m.line(), Some((Orb::Working, "Run the tests".into())));
+    }
+
+    #[test]
+    fn a_tool_shows_with_its_target() {
+        let now = Instant::now();
+        let cases = [
+            ("Bash", json!({ "command": "cargo test --workspace" }), "Bash · cargo test --workspace"),
+            ("Edit", json!({ "file_path": "C:\\nimbus\\app\\src\\state.rs" }), "Edit · state.rs"),
+            ("Glob", json!({ "pattern": "*.rs", "path": "C:\\nimbus\\app\\" }), "Glob · app"),
+            ("WebSearch", json!({ "query": "slint elide" }), "WebSearch · slint elide"),
+            ("TodoWrite", json!({}), "TodoWrite"),
+        ];
+        for (name, input, line) in cases {
+            let mut m = Model::new();
+            tool(&mut m, "a", "PreToolUse", name, input, now);
+            assert_eq!(m.line(), Some((Orb::Working, line.into())), "{name}");
+        }
+    }
+
+    #[test]
+    fn finished_counts_the_files_the_turn_wrote() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        event(&mut m, "UserPromptSubmit", "a", now);
+        for path in ["C:\\x\\a.rs", "C:\\x\\b.rs", "C:\\x\\a.rs"] {
+            tool(&mut m, "a", "PostToolUse", "Edit", json!({ "file_path": path }), now);
+        }
+        tool(&mut m, "a", "PostToolUse", "Read", json!({ "file_path": "C:\\x\\c.rs" }), now);
+        event(&mut m, "Stop", "a", now);
+        assert_eq!(m.line(), Some((Orb::Finished, "Fertig · 2 Dateien".into())));
+        // The next turn counts afresh.
+        event(&mut m, "UserPromptSubmit", "a", now);
+        tool(&mut m, "a", "PostToolUse", "Write", json!({ "file_path": "C:\\x\\d.rs" }), now);
+        event(&mut m, "Stop", "a", now);
+        assert_eq!(m.line(), Some((Orb::Finished, "Fertig · 1 Datei".into())));
+        event(&mut m, "UserPromptSubmit", "a", now);
+        event(&mut m, "Stop", "a", now);
+        assert_eq!(m.line(), Some((Orb::Finished, "Fertig".into())));
+    }
+
+    #[test]
+    fn finished_gives_way_to_the_clock_with_the_orb() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        event(&mut m, "PreToolUse", "a", now);
+        event(&mut m, "Stop", "a", now);
+        m.tick(now + FINISHED_FOR);
+        assert_eq!(m.line(), None);
+    }
+
+    #[test]
+    fn a_failed_turn_says_so() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        event(&mut m, "PreToolUse", "a", now);
+        event(&mut m, "StopFailure", "a", now);
+        assert_eq!(m.line(), Some((Orb::Error, "Fehlgeschlagen".into())));
+    }
+
+    #[test]
+    fn a_waiting_notification_shows_what_it_asks() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        event(&mut m, "PreToolUse", "a", now);
+        notification(&mut m, "Proceed with the migration?", now);
+        assert_eq!(m.line(), Some((Orb::Waiting, "Proceed with the migration?".into())));
+    }
+
+    #[test]
+    fn a_permission_card_asks_for_its_command() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        bash(&mut m, "r1", now);
+        assert_eq!(m.line(), Some((Orb::Waiting, "cargo test ausführen?".into())));
+        let mut m = Model::new();
+        request(&mut m, "r1", "Write", json!({ "file_path": "C:\\x\\.env" }), now);
+        assert_eq!(m.line(), Some((Orb::Waiting, "Write · .env?".into())));
+    }
+
+    #[test]
+    fn a_question_card_shows_the_question_on_screen() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let list = json!([
+            { "question": "First?", "options": [{ "label": "A" }, { "label": "B" }] },
+            { "question": "Second?", "options": [{ "label": "C" }, { "label": "D" }] },
+        ]);
+        questions(&mut m, "r1", list, now);
+        assert_eq!(m.line(), Some((Orb::Waiting, "First?".into())));
+        m.pick(0, now + CLICK_GUARD);
+        assert_eq!(m.line(), Some((Orb::Waiting, "Second?".into())));
+    }
+
+    #[test]
+    fn the_line_follows_the_orb_and_the_newer_session() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        tool(&mut m, "a", "PreToolUse", "Bash", json!({ "command": "one" }), now);
+        tool(&mut m, "b", "PreToolUse", "Bash", json!({ "command": "two" }), now);
+        assert_eq!(m.line(), Some((Orb::Working, "Bash · two".into())));
+        tool(&mut m, "a", "PreToolUse", "Bash", json!({ "command": "three" }), now);
+        assert_eq!(m.line(), Some((Orb::Working, "Bash · three".into())));
+        // A finished session is less urgent than a working one.
+        event(&mut m, "Stop", "a", now);
+        assert_eq!(m.line(), Some((Orb::Working, "Bash · two".into())));
     }
 }

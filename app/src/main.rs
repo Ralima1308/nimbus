@@ -47,16 +47,23 @@ thread_local! {
     static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
 }
 
-/// Shows the model on the island and arms the timer for its next deadline.
-fn apply(ui: &Island) {
-    let (orb, view, due) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline()));
-    ui.set_state(FIXED.get().unwrap_or(match orb {
+fn orb_state(orb: state::Orb) -> OrbState {
+    match orb {
         state::Orb::Idle => OrbState::Idle,
         state::Orb::Finished => OrbState::Finished,
         state::Orb::Working => OrbState::Working,
         state::Orb::Error => OrbState::Error,
         state::Orb::Waiting => OrbState::Waiting,
-    }));
+    }
+}
+
+/// Shows the model on the island and arms the timer for its next deadline.
+fn apply(ui: &Island) {
+    let (orb, view, due, line) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.line()));
+    ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
+    let (line_state, line) = line.unwrap_or((state::Orb::Idle, String::new()));
+    ui.set_line(line.into());
+    ui.set_line_state(orb_state(line_state));
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
     MODEL.with_borrow(|m| show_card(ui, m.card()));
