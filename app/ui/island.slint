@@ -300,6 +300,14 @@ export component Island inherits Window {
     in-out property <bool> dnd-picking;
     callback dnd-for(int);
     callback dnd-off();
+
+    // The note: open (it has the keyboard), its text, and read-only when
+    // note.txt is there but cannot be read.
+    in property <bool> note-open;
+    in-out property <string> note-text;
+    in property <bool> note-readonly;
+    callback note-toggle();
+    callback note-edited();
     changed open => {
         if !self.open {
             self.dnd-picking = false;
@@ -436,11 +444,11 @@ export component Island inherits Window {
 
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
-        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && root.ov-other != "" : HorizontalLayout {
+        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && !root.note-open && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px;
             // Clear of the buttons at the top right.
-            width: parent.width - 112px - 60px;
+            width: parent.width - 112px - 92px;
             height: 15px;
             spacing: 8px;
             opacity: root.open ? 1 : 0;
@@ -464,15 +472,40 @@ export component Island inherits Window {
                 overflow: elide;
             }
         }
-        // Open, the buttons at the top right: do not disturb (board "Nimbus ·
-        // Notiz und Nicht stören"). White while its view is up.
-        if root.card == CardKind.none : HeaderButton {
+        // Open, the buttons at the top right: the note and do not disturb (board
+        // "Nimbus · Notiz und Nicht stören"). White while its view is up.
+        if root.card == CardKind.none || root.note-open : HeaderButton {
+            x: parent.width - 18px - 26px - 6px - 26px;
+            y: 9px;
+            on: root.note-open;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: 220ms; }
+            clicked => { root.note-toggle(); }
+            Path {
+                x: (parent.width - 14px) / 2;
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                fill: transparent;
+                stroke: parent.on ? #0b0c0e : #c9ccd2;
+                stroke-width: 1.8px;
+                stroke-line-join: round;
+                stroke-line-cap: round;
+                commands: "M5 4h10l4 4v12H5z M15 4v4h4 M8 12h8 M8 16h5";
+            }
+        }
+        if root.card == CardKind.none || root.note-open : HeaderButton {
             x: parent.width - 18px - 26px;
             y: 9px;
-            on: root.dnd || root.dnd-picking;
+            on: !root.note-open && (root.dnd || root.dnd-picking);
             opacity: root.open ? 1 : 0;
             animate opacity { duration: 220ms; }
             clicked => {
+                if root.note-open {
+                    root.note-toggle();
+                }
                 if root.dnd {
                     root.dnd-off();
                 } else {
@@ -490,7 +523,7 @@ export component Island inherits Window {
         }
 
         // Do not disturb: how long, or how long still.
-        if root.card == CardKind.none && (root.dnd || root.dnd-picking) : Rectangle {
+        if root.card == CardKind.none && !root.note-open && (root.dnd || root.dnd-picking) : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -566,7 +599,54 @@ export component Island inherits Window {
             }
         }
 
-        if root.card == CardKind.none && !root.dnd && !root.dnd-picking : Rectangle {
+        // The note, open: one free text with the keyboard (Esc closes it).
+        if root.note-open : Rectangle {
+            x: 12px;
+            y: 42px;
+            width: 616px;
+            height: 106px;
+            border-radius: 16px;
+            background: #141518;
+            clip: true;
+
+            FocusScope {
+                x: 18px;
+                y: 14px;
+                width: parent.width - 36px;
+                height: parent.height - 28px;
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.note-toggle();
+                        return accept;
+                    }
+                    reject
+                }
+                if root.note-text == "" : Text {
+                    x: 0;
+                    y: 0;
+                    vertical-alignment: top;
+                    horizontal-alignment: left;
+                    text: root.note-readonly ? "note.txt lässt sich nicht lesen." : "Notiz";
+                    color: #6b7079;
+                    font-size: 13px;
+                }
+                TextInput {
+                    width: 100%;
+                    height: 100%;
+                    single-line: false;
+                    wrap: word-wrap;
+                    read-only: root.note-readonly;
+                    text <=> root.note-text;
+                    color: #f5f6f8;
+                    font-size: 13px;
+                    selection-background-color: #16314d;
+                    init => { self.focus(); }
+                    edited => { root.note-edited(); }
+                }
+            }
+        }
+
+        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && !root.note-open : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -649,7 +729,7 @@ export component Island inherits Window {
         }
 
         // Open: the card waiting for an answer.
-        if root.card != CardKind.none : Rectangle {
+        if root.card != CardKind.none && !root.note-open : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -774,7 +854,8 @@ export component Island inherits Window {
             height: self.width;
             state: root.state;
             // Do not disturb: pale when folded; open, its card shows the moon instead.
-            opacity: !root.dnd && !(root.open && root.dnd-picking && root.card == CardKind.none) ? 1
+            opacity: root.open && root.note-open ? 0
+                : !root.dnd && !(root.open && root.dnd-picking && root.card == CardKind.none) ? 1
                 : root.open && root.card == CardKind.none ? 0 : 0.45;
             animate opacity { duration: 220ms; }
             animate x, y, width { duration: 420ms; easing: cubic-bezier(0.3, 1.25, 0.4, 1); }

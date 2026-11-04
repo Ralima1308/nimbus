@@ -24,15 +24,17 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SM_CXSCREEN,
-    WS_EX_NOACTIVATE,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
+    GWL_EXSTYLE, SM_CXSCREEN, WS_EX_NOACTIVATE,
 };
 
 mod clock;
 mod hotkeys;
 mod log;
 mod music;
+mod note;
 mod pipe;
 mod state;
 
@@ -48,6 +50,14 @@ thread_local! {
     static WAKE: Timer = Timer::default();
     /// Turns the clock over just after each minute.
     static CLOCK: Timer = Timer::default();
+    /// The island's window, for taking and giving back the keyboard.
+    static HWND: Cell<isize> = const { Cell::new(0) };
+    /// The window takes the keyboard for the open note, and whether it has
+    /// had it since: a click elsewhere then closes the note.
+    static NOTE_KEYS: Cell<bool> = const { Cell::new(false) };
+    static NOTE_HAD_FOCUS: Cell<bool> = const { Cell::new(false) };
+    /// Saves the note half a second after typing pauses.
+    static NOTE_SAVE: Timer = Timer::default();
     /// The orb fixed by --state, for measuring.
     static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
 }
@@ -65,6 +75,44 @@ fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) 
     }
     MODEL.with_borrow_mut(|m| m.set_song(song));
     apply(ui);
+}
+
+/// The window takes the keyboard while the note is open (`WS_EX_NOACTIVATE`
+/// off, brought forward) and gives it back after, saving the note.
+fn sync_note(ui: &Island) {
+    let open = MODEL.with_borrow(|m| m.note_open());
+    if open != NOTE_KEYS.get() {
+        NOTE_KEYS.set(open);
+        NOTE_HAD_FOCUS.set(false);
+        let hwnd = HWND.get() as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let no_activate = WS_EX_NOACTIVATE as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if open { ex & !no_activate } else { ex | no_activate });
+            if open {
+                SetForegroundWindow(hwnd);
+            }
+        }
+        if !open {
+            NOTE_SAVE.with(|t| t.stop());
+            save_note(ui);
+        }
+    }
+    ui.set_note_open(open);
+}
+
+fn save_note(ui: &Island) {
+    if !ui.get_note_readonly() {
+        note::write(&ui.get_note_text());
+    }
+}
+
+/// The note button, Ctrl+Alt+K: the note opens, or closes again.
+fn toggle_note(ui: &Island) {
+    act(ui, |m, now| {
+        if m.note_open() { m.close_note(now) } else { m.open_note() }
+        vec![]
+    });
 }
 
 /// Shows the time and wakes again just after the next minute begins.
@@ -93,6 +141,7 @@ fn orb_state(orb: state::Orb) -> OrbState {
 
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
+    sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
     ui.set_dnd(matches!(folded, state::Folded::Dnd(_)));
@@ -303,7 +352,33 @@ fn main() -> Result<(), slint::PlatformError> {
     hotkeys::start(move |key| {
         let _ = weak_keys.upgrade_in_event_loop(move |ui| match key {
             hotkeys::Key::DoNotDisturb => act(&ui, |m, now| m.toggle_dnd(now)),
+            hotkeys::Key::Note => toggle_note(&ui),
         });
+    });
+    match note::read() {
+        Some(text) => island.set_note_text(text.into()),
+        None => island.set_note_readonly(true),
+    }
+    island.on_note_toggle({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                toggle_note(&ui);
+            }
+        }
+    });
+    island.on_note_edited({
+        let weak = island.as_weak();
+        move || {
+            let weak = weak.clone();
+            NOTE_SAVE.with(|t| {
+                t.start(TimerMode::SingleShot, Duration::from_millis(500), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        save_note(&ui);
+                    }
+                })
+            });
+        }
     });
     island.on_previous(|| music::control(music::Action::Previous));
     island.on_play_pause(|| music::control(music::Action::PlayPause));
@@ -324,6 +399,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Ok(handle) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
                 let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+                HWND.set(hwnd as isize);
                 unsafe {
                     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE as isize);
@@ -353,6 +429,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => (288.0, 32.0),
             };
             let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
+            // The open note closes on a click beside the island, or once
+            // another window has taken the keyboard from it (Alt+Tab).
+            if NOTE_KEYS.get() {
+                let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
+                let clicked_beside = !inside && (pressed(VK_LBUTTON) || pressed(VK_RBUTTON));
+                let ours = unsafe { GetForegroundWindow() } as isize == HWND.get();
+                if ours {
+                    NOTE_HAD_FOCUS.set(true);
+                }
+                if clicked_beside || (!ours && NOTE_HAD_FOCUS.get()) {
+                    act(&ui, |m, now| {
+                        m.close_note(now);
+                        vec![]
+                    });
+                }
+            }
             if inside == over.get() {
                 return;
             }

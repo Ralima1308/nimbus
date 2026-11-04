@@ -295,6 +295,8 @@ pub struct Model {
     dnd: Dnd,
     /// When the minutes left of do not disturb drop by one, for the island's count.
     dnd_minute_at: Option<Instant>,
+    /// The note is open: it holds the island open and a card back (Coucou 0.7.40, 0.7.41).
+    note_open: bool,
 }
 
 /// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
@@ -349,6 +351,30 @@ impl Model {
             song: None,
             dnd: Dnd::Off,
             dnd_minute_at: None,
+            note_open: false,
+        }
+    }
+
+    pub fn note_open(&self) -> bool {
+        self.note_open
+    }
+
+    /// The note button or Ctrl+Alt+K: the island opens on the note.
+    pub fn open_note(&mut self) {
+        self.note_open = true;
+        self.hide_at = None;
+        self.view = View::Open;
+    }
+
+    /// The note goes (its button, Ctrl+Alt+K, Esc, a click elsewhere). A card
+    /// it held back comes up now; otherwise the island folds unless the
+    /// pointer is on it.
+    pub fn close_note(&mut self, now: Instant) {
+        self.note_open = false;
+        match &self.card {
+            Some(card) if !card.folded => self.view = View::Open,
+            _ if !self.hovered => self.fold(now),
+            _ => {}
         }
     }
 
@@ -369,6 +395,7 @@ impl Model {
         if dnd == Dnd::Off {
             return vec![];
         }
+        self.note_open = false;
         let replies = self.card.as_ref().map(|c| vec![Reply::Decline(c.request_id.clone())]).unwrap_or_default();
         self.end_card(now);
         self.hovered = false;
@@ -522,6 +549,9 @@ impl Model {
     /// "Später" folds it again and keeps it on screen.
     pub fn mouse_left(&mut self, now: Instant) {
         self.hovered = false;
+        if self.note_open {
+            return;
+        }
         match &self.card {
             Some(card) if !card.folded => {}
             Some(_) => self.view = View::Compact,
@@ -531,7 +561,8 @@ impl Model {
 
     /// Folded, hidden a minute later. A hidden island stays hidden.
     fn fold(&mut self, now: Instant) {
-        if self.view == View::Hidden {
+        // The open note holds the island open.
+        if self.view == View::Hidden || self.note_open {
             return;
         }
         self.view = View::Compact;
@@ -1653,5 +1684,66 @@ mod tests {
         m.set_dnd(Dnd::Until(now + Duration::from_secs(60)), now);
         m.toggle_dnd(now);
         assert_eq!(m.dnd(), Dnd::Off);
+    }
+
+    #[test]
+    fn the_note_opens_the_island_and_holds_it_open() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        assert_eq!(m.view(), View::Open);
+        m.mouse_entered();
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.next_deadline(), None);
+    }
+
+    #[test]
+    fn closing_the_note_folds_the_island_unless_the_pointer_is_on_it() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        m.close_note(now);
+        assert!(!m.note_open());
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.next_deadline(), Some(now + HIDE_AFTER));
+        m.mouse_entered();
+        m.open_note();
+        m.close_note(now);
+        assert_eq!(m.view(), View::Open);
+    }
+
+    #[test]
+    fn a_card_waits_behind_the_open_note_and_comes_up_after() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        assert_eq!(bash(&mut m, "r1", now), vec![Reply::Ack("r1".into())], "acknowledged as usual");
+        assert!(m.note_open());
+        m.close_note(now);
+        assert!(m.card().is_some());
+        assert_eq!(m.view(), View::Open);
+    }
+
+    #[test]
+    fn a_card_that_ends_behind_the_note_leaves_the_note_open() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        bash(&mut m, "r1", now);
+        m.on_hook(&json!({ "hook_event_name": "Stop", "session_id": "a" }), now);
+        assert!(m.card().is_none());
+        assert!(m.note_open());
+        assert_eq!(m.view(), View::Open);
+    }
+
+    #[test]
+    fn do_not_disturb_closes_the_note() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        m.set_dnd(Dnd::Endless, now);
+        assert!(!m.note_open());
+        assert_eq!(m.view(), View::Compact);
     }
 }
