@@ -29,6 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE,
 };
 
+mod clock;
 mod log;
 mod pipe;
 mod state;
@@ -43,8 +44,24 @@ thread_local! {
     /// Wakes the model at its next deadline: one single-shot timer, so an
     /// island with nothing pending asks for no wake-ups at all.
     static WAKE: Timer = Timer::default();
+    /// Turns the clock over just after each minute.
+    static CLOCK: Timer = Timer::default();
     /// The orb fixed by --state, for measuring.
     static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
+}
+
+/// Shows the time and wakes again just after the next minute begins.
+fn tick_clock(ui: &Island) {
+    let (time, next) = clock::now();
+    ui.set_clock(time.into());
+    let weak = ui.as_weak();
+    CLOCK.with(|t| {
+        t.start(TimerMode::SingleShot, next, move || {
+            if let Some(ui) = weak.upgrade() {
+                tick_clock(&ui);
+            }
+        })
+    });
 }
 
 fn orb_state(orb: state::Orb) -> OrbState {
@@ -225,6 +242,7 @@ fn main() -> Result<(), slint::PlatformError> {
         MODEL.with_borrow_mut(|m| m.mouse_entered());
     }
     wire_card(&island);
+    tick_clock(&island);
     apply(&island);
     island.show()?;
 

@@ -170,6 +170,8 @@ export component Island inherits Window {
     in property <bool> open: false;
     // Hidden, the island slides up out of the screen.
     in property <bool> shown: true;
+    // The local time, "09:05".
+    in property <string> clock;
     // The folded island's line in place of the clock, and the state it belongs to.
     in property <string> line;
     in property <OrbState> line-state;
@@ -228,7 +230,7 @@ export component Island inherits Window {
             height: 32px;
             horizontal-alignment: center;
             vertical-alignment: center;
-            text: root.line != "" ? root.line : "14:32";
+            text: root.line != "" ? root.line : root.clock;
             color: root.line == "" ? #f5f6f8
                 : root.line-state == OrbState.waiting ? #fbc06a
                 : root.line-state == OrbState.finished ? #86efac
