@@ -499,8 +499,30 @@ fn arg_state(args: &[String]) -> Option<OrbState> {
     }
 }
 
+/// The package identity Windows gives nimbus.exe while the sparse package in
+/// app/identity is registered over its folder (scripts/register-identity.ps1).
+/// Listening to Windows notifications needs it.
+fn package_identity() -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut len = 0u32;
+    // Asked with no room, it says how much it needs, or that there is no package.
+    unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+    if len == 0 {
+        return None;
+    }
+    let mut name = vec![0u16; len as usize];
+    if unsafe { GetCurrentPackageFullName(&mut len, name.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&name[..len as usize - 1]))
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    log::line(match package_identity() {
+        Some(name) => format!("package identity: {name}"),
+        None => "no package identity".to_string(),
+    });
     if std::env::var_os("SLINT_BACKEND").is_none() {
         slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into()).select()?;
     }
