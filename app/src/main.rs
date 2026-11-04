@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use slint::winit_030::winit::platform::windows::WindowExtWindows;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, ModelRc, PhysicalPosition, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SM_CXSCREEN,
@@ -31,6 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 mod clock;
 mod log;
+mod music;
 mod pipe;
 mod state;
 
@@ -48,6 +49,21 @@ thread_local! {
     static CLOCK: Timer = Timer::default();
     /// The orb fixed by --state, for measuring.
     static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
+}
+
+/// Spotify's song from the listener's thread, on the UI thread now. A new song
+/// drops the old cover until its own arrives.
+fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) {
+    let key = song.as_ref().map(|s| (s.title.clone(), s.artist.clone()));
+    let changed = MODEL.with_borrow(|m| m.song().map(|s| (s.title.clone(), s.artist.clone())) != key);
+    if let Some(cover) = cover {
+        let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&cover.rgba, cover.size, cover.size);
+        ui.set_cover(Image::from_rgba8(pixels));
+    } else if changed {
+        ui.set_cover(Image::default());
+    }
+    MODEL.with_borrow_mut(|m| m.set_song(song));
+    apply(ui);
 }
 
 /// Shows the time and wakes again just after the next minute begins.
@@ -76,11 +92,24 @@ fn orb_state(orb: state::Orb) -> OrbState {
 
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
-    let (orb, view, due, line) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.line()));
+    let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded()));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
-    let (line_state, line) = line.unwrap_or((state::Orb::Idle, String::new()));
+    let (line_state, line, song_line) = match folded {
+        state::Folded::Session(orb, line) => (orb, line, String::new()),
+        state::Folded::Song(song) => (state::Orb::Idle, String::new(), song),
+        state::Folded::Clock => (state::Orb::Idle, String::new(), String::new()),
+    };
     ui.set_line(line.into());
     ui.set_line_state(orb_state(line_state));
+    ui.set_song_line(song_line.into());
+    MODEL.with_borrow(|m| {
+        ui.set_music(m.song().is_some());
+        if let Some(song) = m.song() {
+            ui.set_song_title(song.title.as_str().into());
+            ui.set_song_artist(song.artist.as_str().into());
+            ui.set_playing(song.playing);
+        }
+    });
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
     MODEL.with_borrow(|m| {
@@ -243,6 +272,9 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     wire_card(&island);
     tick_clock(&island);
+    island.on_previous(|| music::control(music::Action::Previous));
+    island.on_play_pause(|| music::control(music::Action::PlayPause));
+    island.on_next(|| music::control(music::Action::Next));
     apply(&island);
     island.show()?;
 
@@ -282,7 +314,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let at = ui.window().position();
             let scale = ui.window().scale_factor();
             let (x, y) = ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale);
-            let (w, h) = if ui.get_open() { (640.0, 160.0) } else { (288.0, 32.0) };
+            let (w, h) = match (ui.get_open(), ui.get_music()) {
+                (true, true) => (640.0, 212.0),
+                (true, false) => (640.0, 160.0),
+                _ => (288.0, 32.0),
+            };
             let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
             if inside == over.get() {
                 return;
@@ -300,6 +336,12 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Each event goes from the pipe's thread to the UI thread.
     let weak = island.as_weak();
+    // Spotify's song, from the listener's thread to the UI thread.
+    let weak_music = island.as_weak();
+    music::start(move |song, cover| {
+        let _ = weak_music.upgrade_in_event_loop(move |ui| on_song(&ui, song, cover));
+    });
+
     pipe::start(move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| on_hook(&ui, event));
     });

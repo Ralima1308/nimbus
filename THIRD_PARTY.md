@@ -13,6 +13,7 @@ Each file taken over says so in its first line.
 | `hook/src/win.rs` | `hook/src/win.rs` | rewritten with `windows-sys`; no ancestors |
 | `app/src/pipe.rs` | `src-tauri/src/pipe.rs` | a callback instead of Tauri's events; no session window, no recap; its own SID lookup with `windows-sys` |
 | `app/src/log.rs` | `src-tauri/src/log.rs` | its own folder; the local time read here |
+| `app/src/music.rs` | `src-tauri/src/spotify.rs` | the title, the artist, the cover and three buttons only (no position, shuffle, repeat or "open"); always on; a callback instead of Tauri's events; the cover decoded with `image` |
 
 ## MIT licence
 

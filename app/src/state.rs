@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+pub use crate::music::Song;
+
 /// How long the orb shows "finished" before it goes back to idle (hooks.ts).
 pub const FINISHED_FOR: Duration = Duration::from_millis(5200);
 /// How long the folded island stays before it hides (fsm.ts petitToHiddenDelay).
@@ -288,6 +290,17 @@ pub struct Model {
     card: Option<Card>,
     /// Counts events, for `Session::seq`.
     seq: u64,
+    /// What Spotify has loaded, if anything.
+    song: Option<Song>,
+}
+
+/// What stands in the middle of the folded island (board "Nimbus · Musik",
+/// E1): the session's line, else the song that plays, else the clock.
+#[derive(Debug, PartialEq)]
+pub enum Folded {
+    Session(Orb, String),
+    Song(String),
+    Clock,
 }
 
 impl Model {
@@ -295,7 +308,28 @@ impl Model {
     /// greeting, it hides only after the pointer has left it or an event has
     /// brought it back.
     pub fn new() -> Self {
-        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None, seq: 0 }
+        Model { sessions: HashMap::new(), view: View::Compact, hide_at: None, hovered: false, card: None, seq: 0, song: None }
+    }
+
+    /// Spotify's song changed, started, paused, or went away.
+    pub fn set_song(&mut self, song: Option<Song>) {
+        self.song = song;
+    }
+
+    /// The song for the open island's bar, playing or paused.
+    pub fn song(&self) -> Option<&Song> {
+        self.song.as_ref()
+    }
+
+    pub fn folded(&self) -> Folded {
+        if let Some((orb, line)) = self.line() {
+            return Folded::Session(orb, line);
+        }
+        match &self.song {
+            Some(song) if song.playing && song.artist.is_empty() => Folded::Song(song.title.clone()),
+            Some(song) if song.playing => Folded::Song(format!("{} · {}", song.title, song.artist)),
+            _ => Folded::Clock,
+        }
     }
 
     pub fn orb(&self) -> Orb {
@@ -1395,5 +1429,46 @@ mod tests {
             (Orb::Finished, "Codex · coucou-windows · fertig".to_string()),
             (Orb::Idle, "Claude Code · calm · ruhig".to_string()),
         ]);
+    }
+
+    fn song(playing: bool) -> Option<Song> {
+        Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing })
+    }
+
+    #[test]
+    fn a_playing_song_stands_where_the_clock_is() {
+        let mut m = Model::new();
+        assert_eq!(m.folded(), Folded::Clock);
+        m.set_song(song(true));
+        assert_eq!(m.folded(), Folded::Song("Kids · MGMT".into()));
+    }
+
+    #[test]
+    fn a_paused_song_leaves_the_clock() {
+        let mut m = Model::new();
+        m.set_song(song(false));
+        assert_eq!(m.folded(), Folded::Clock);
+        assert!(m.song().is_some(), "the open island's bar still has it");
+    }
+
+    #[test]
+    fn the_session_comes_before_the_song() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(song(true));
+        tool(&mut m, "a", "PreToolUse", "Edit", json!({ "file_path": "C:\\x\\state.rs" }), now);
+        assert_eq!(m.folded(), Folded::Session(Orb::Working, "Edit · state.rs".into()));
+        event(&mut m, "Interrupt", "a", now);
+        assert_eq!(m.folded(), Folded::Song("Kids · MGMT".into()));
+    }
+
+    #[test]
+    fn a_song_without_an_artist_shows_its_title_alone() {
+        let mut m = Model::new();
+        m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true }));
+        assert_eq!(m.folded(), Folded::Song("Advertisement".into()));
+        m.set_song(None);
+        assert_eq!(m.folded(), Folded::Clock);
+        assert!(m.song().is_none());
     }
 }

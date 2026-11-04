@@ -1,0 +1,277 @@
+// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/spotify.rs, cut to the title, the artist, the cover and three buttons, with a callback instead of Tauri's events.
+
+// Spotify, read from the system media controls (the overlay the media keys
+// show): Spotify for Windows publishes what it plays there, and Windows hands
+// the session to any app through GlobalSystemMediaTransportControlsSessionManager.
+// Nothing runs on a timer: one thread waits for the session's change events
+// and hands the island what Spotify plays now.
+
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProperties,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Storage::Streams::DataReader;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+use crate::log;
+
+/// The biggest cover read (Spotify's are 640 px JPEGs, ~100 KB).
+const COVER_LIMIT: u64 = 3 * 1024 * 1024;
+/// The cover is kept this many pixels square: the bar shows it at 28.
+const COVER_SIZE: u32 = 64;
+
+/// What Spotify has loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
+/// A cover, decoded and scaled down: RGBA, `COVER_SIZE` square.
+pub struct Cover {
+    pub rgba: Vec<u8>,
+    pub size: u32,
+}
+
+pub enum Action {
+    Previous,
+    PlayPause,
+    Next,
+}
+
+/// "Song - Remastered 2011 (Live) [Mono]" → "Song" (SpotifyController.shortTitle).
+pub fn short_title(raw: &str) -> String {
+    let mut s: &str = raw;
+    if let Some(i) = s.find(" - ") {
+        s = &s[..i];
+    }
+    loop {
+        let t = s.trim();
+        let Some(last) = t.chars().last() else { break };
+        if last != ')' && last != ']' {
+            break;
+        }
+        let open = if last == ')' { '(' } else { '[' };
+        let Some(idx) = t.rfind(open) else { break };
+        let candidate = t[..idx].trim();
+        if candidate.is_empty() {
+            break;
+        }
+        s = candidate;
+    }
+    let result = s.trim();
+    if result.is_empty() { raw.trim().to_string() } else { result.to_string() }
+}
+
+/// "Artist feat. Someone" → "Artist" (SpotifyController.shortArtist).
+pub fn short_artist(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    for tag in [" feat.", " ft."] {
+        if let Some(i) = lower.find(tag) {
+            // Lowercasing can move byte offsets; only cut where it lines up.
+            if lower.len() == raw.len() && raw.is_char_boundary(i) {
+                let result = raw[..i].trim();
+                return if result.is_empty() { raw.trim().to_string() } else { result.to_string() };
+            }
+        }
+    }
+    raw.trim().to_string()
+}
+
+/// The media session ids Spotify registers: "Spotify.exe" (the installer from
+/// spotify.com) or "SpotifyAB.SpotifyMusic_…!Spotify" (the Microsoft Store).
+pub fn is_spotify_app(app_id: &str) -> bool {
+    app_id.to_ascii_lowercase().contains("spotify")
+}
+
+/// WinRT needs COM on the calling thread. A thread that has it already keeps it.
+fn com() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+enum Wake {
+    /// The session's track or status moved.
+    Changed,
+    /// A player appeared or went away: find Spotify's session again.
+    Sessions,
+}
+
+/// Starts the listener on a thread of its own. `sink` hears the song (None
+/// when Spotify has nothing loaded) and, for a new song, its cover, on that thread.
+pub fn start(sink: impl Fn(Option<Song>, Option<Cover>) + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("nimbus-music".into()).spawn(move || listen(sink));
+    if let Err(err) = spawned {
+        log::line(format!("music: no listener thread: {err}"));
+    }
+}
+
+fn listen(sink: impl Fn(Option<Song>, Option<Cover>)) {
+    com();
+    let manager = match Manager::RequestAsync().and_then(|op| op.join()) {
+        Ok(m) => m,
+        Err(err) => {
+            log::line(format!("music: no media sessions: {err}"));
+            return;
+        }
+    };
+    let (tx, rx): (Sender<Wake>, Receiver<Wake>) = mpsc::channel();
+    {
+        let tx = tx.clone();
+        let _ = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx.send(Wake::Sessions);
+            Ok(())
+        }));
+    }
+
+    let mut bound: Option<(Session, [Option<i64>; 2])> = None;
+    let mut rebind = true;
+    let mut last: Option<Song> = None;
+    let mut cover_for = String::new();
+    loop {
+        if rebind {
+            if let Some((session, [media, playback])) = bound.take() {
+                if let Some(t) = media {
+                    let _ = session.RemoveMediaPropertiesChanged(t);
+                }
+                if let Some(t) = playback {
+                    let _ = session.RemovePlaybackInfoChanged(t);
+                }
+            }
+            bound = find_session(&manager).map(|session| {
+                let tokens =
+                    [session.MediaPropertiesChanged(&wake_on(&tx)).ok(), session.PlaybackInfoChanged(&wake_on(&tx)).ok()];
+                (session, tokens)
+            });
+            rebind = false;
+        }
+
+        let read = bound.as_ref().and_then(|(s, _)| read(s).ok());
+        let song = read.as_ref().and_then(|(song, _)| song.clone());
+        // Spotify sometimes adds the thumbnail a moment after the title; the
+        // next event brings it then.
+        let key = song.as_ref().map(|s| format!("{}\u{1f}{}", s.title, s.artist)).unwrap_or_default();
+        let cover = match (&read, key != cover_for) {
+            (Some((Some(_), props)), true) => {
+                let cover = cover(props);
+                if cover.is_some() {
+                    cover_for = key;
+                }
+                cover
+            }
+            _ => None,
+        };
+        if song != last || cover.is_some() {
+            sink(song.clone(), cover);
+            last = song;
+        }
+
+        // Events come in bursts (a new track moves everything): one read each.
+        match rx.recv() {
+            Ok(Wake::Changed) => {}
+            Ok(Wake::Sessions) => rebind = true,
+            Err(_) => return,
+        }
+        while let Ok(more) = rx.try_recv() {
+            if let Wake::Sessions = more {
+                rebind = true;
+            }
+        }
+    }
+}
+
+/// A handler that wakes the listener, for any of the session's events.
+fn wake_on<A: windows::core::RuntimeType + 'static>(tx: &Sender<Wake>) -> TypedEventHandler<Session, A> {
+    let tx = tx.clone();
+    TypedEventHandler::new(move |_, _| {
+        let _ = tx.send(Wake::Changed);
+        Ok(())
+    })
+}
+
+fn find_session(manager: &Manager) -> Option<Session> {
+    let sessions = manager.GetSessions().ok()?;
+    (0..sessions.Size().ok()?)
+        .filter_map(|i| sessions.GetAt(i).ok())
+        .find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string_lossy())))
+}
+
+/// The song as the session has it now, and its media properties for the cover.
+fn read(session: &Session) -> windows::core::Result<(Option<Song>, MediaProperties)> {
+    let props = session.TryGetMediaPropertiesAsync()?.join()?;
+    let title = props.Title()?.to_string_lossy();
+    let song = (!title.trim().is_empty()).then(|| Song {
+        title: short_title(&title),
+        artist: short_artist(&props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default()),
+        playing: session.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == Status::Playing),
+    });
+    Ok((song, props))
+}
+
+/// The track's cover, decoded and scaled to `COVER_SIZE`.
+fn cover(props: &MediaProperties) -> Option<Cover> {
+    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > COVER_LIMIT {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()?;
+    let mut bytes = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    let square = image.resize_to_fill(COVER_SIZE, COVER_SIZE, image::imageops::FilterType::Triangle);
+    Some(Cover { rgba: square.to_rgba8().into_raw(), size: COVER_SIZE })
+}
+
+/// One of the bar's buttons, on a thread of its own: the request waits on Windows.
+pub fn control(action: Action) {
+    let _ = std::thread::Builder::new().name("nimbus-music-control".into()).spawn(move || {
+        com();
+        let Some(session) = Manager::RequestAsync().and_then(|op| op.join()).ok().and_then(|m| find_session(&m)) else {
+            return;
+        };
+        let request = match action {
+            Action::Previous => session.TrySkipPreviousAsync(),
+            Action::PlayPause => session.TryTogglePlayPauseAsync(),
+            Action::Next => session.TrySkipNextAsync(),
+        };
+        if let Err(err) = request.and_then(|op| op.join()) {
+            log::line(format!("music: control failed: {err}"));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_loses_its_version_and_brackets() {
+        assert_eq!(short_title("Kids - Remastered 2011"), "Kids");
+        assert_eq!(short_title("Song (Live) [Mono]"), "Song");
+        assert_eq!(short_title("(Intro)"), "(Intro)");
+        assert_eq!(short_title("Plain"), "Plain");
+    }
+
+    #[test]
+    fn an_artist_loses_the_featured_ones() {
+        assert_eq!(short_artist("MGMT feat. Someone"), "MGMT");
+        assert_eq!(short_artist("A ft. B"), "A");
+        assert_eq!(short_artist("Daft Punk"), "Daft Punk");
+    }
+
+    #[test]
+    fn spotify_is_found_by_its_session_id() {
+        assert!(is_spotify_app("Spotify.exe"));
+        assert!(is_spotify_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(!is_spotify_app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"));
+    }
+}
