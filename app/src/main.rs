@@ -52,6 +52,10 @@ thread_local! {
     static WAKE: Timer = Timer::default();
     /// The clock counts 24 hours, as the settings say.
     static CLOCK24: Cell<bool> = const { Cell::new(true) };
+    /// The settings as loaded and changed since.
+    static CONFIG: RefCell<settings::Settings> = RefCell::new(settings::Settings::default());
+    /// Whether another app holds the note's and do not disturb's shortcuts.
+    static TAKEN: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// The settings window, made once and shown from the tray.
     static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Turns the clock over just after each minute.
@@ -135,10 +139,45 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             let window = SettingsWindow::new().ok()?;
             window.set_app_icon(app_icon());
             window.set_clock24(CLOCK24.get());
+            show_shortcuts(&window);
+            window.on_record(|which| {
+                // The old shortcuts let go while a new one is pressed.
+                hotkeys::set(vec![(hotkeys::Key::Note, None), (hotkeys::Key::DoNotDisturb, None)]);
+                with_settings_window(|w| w.set_recording(which));
+            });
+            window.on_cancel_record(|| {
+                with_settings_window(|w| w.set_recording(0));
+                hotkeys::set(bindings());
+            });
+            window.on_key_captured(|text, ctrl, alt, shift, win| {
+                let Some(combo) = hotkeys::Combo::from_key_event(&text, ctrl, alt, shift, win) else { return false };
+                let which = SETTINGS.with_borrow(|s| s.as_ref().map(|w| w.get_recording()).unwrap_or(0));
+                let taken_by_other = CONFIG.with_borrow(|c| if which == 1 { c.dnd_key == combo } else { c.note_key == combo });
+                if taken_by_other {
+                    return false;
+                }
+                CONFIG.with_borrow_mut(|c| {
+                    if which == 1 {
+                        c.note_key = combo;
+                    } else {
+                        c.dnd_key = combo;
+                    }
+                    settings::save(c);
+                });
+                with_settings_window(|w| {
+                    w.set_recording(0);
+                    show_shortcuts(w);
+                });
+                hotkeys::set(bindings());
+                true
+            });
             let island_weak = island.as_weak();
             window.on_clock24_toggled(move |on| {
                 CLOCK24.set(on);
-                settings::save(&settings::Settings { clock24: on });
+                CONFIG.with_borrow_mut(|c| {
+                    c.clock24 = on;
+                    settings::save(c);
+                });
                 if let Some(ui) = island_weak.upgrade() {
                     tick_clock(&ui);
                 }
@@ -168,6 +207,30 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
         }
         slot.as_ref().map(|w| w.clone_strong())
     })
+}
+
+fn with_settings_window(f: impl FnOnce(&SettingsWindow)) {
+    SETTINGS.with_borrow(|s| {
+        if let Some(w) = s.as_ref() {
+            f(w);
+        }
+    });
+}
+
+/// The shortcuts' keys and whether another app holds them, on the settings window.
+fn show_shortcuts(window: &SettingsWindow) {
+    CONFIG.with_borrow(|c| {
+        window.set_note_keys(c.note_key.label().into());
+        window.set_dnd_keys(c.dnd_key.label().into());
+    });
+    let (note, dnd) = TAKEN.get();
+    window.set_note_taken(note);
+    window.set_dnd_taken(dnd);
+}
+
+/// The shortcuts as the settings have them, for the shortcuts' thread.
+fn bindings() -> Vec<(hotkeys::Key, Option<hotkeys::Combo>)> {
+    CONFIG.with_borrow(|c| vec![(hotkeys::Key::Note, Some(c.note_key)), (hotkeys::Key::DoNotDisturb, Some(c.dnd_key))])
 }
 
 /// "Einstellungen" in the tray, or a double-click on its icon.
@@ -389,7 +452,9 @@ fn main() -> Result<(), slint::PlatformError> {
         MODEL.with_borrow_mut(|m| m.mouse_entered());
     }
     wire_card(&island);
-    CLOCK24.set(settings::load().clock24);
+    let loaded = settings::load();
+    CLOCK24.set(loaded.clock24);
+    CONFIG.set(loaded);
     tick_clock(&island);
     let weak_tray = island.as_weak();
     tray::start(move |action| {
@@ -427,10 +492,18 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let weak_keys = island.as_weak();
-    hotkeys::start(move |key| {
-        let _ = weak_keys.upgrade_in_event_loop(move |ui| match key {
-            hotkeys::Key::DoNotDisturb => act(&ui, |m, now| m.toggle_dnd(now)),
-            hotkeys::Key::Note => toggle_note(&ui),
+    hotkeys::start(bindings(), move |event| {
+        let _ = weak_keys.upgrade_in_event_loop(move |ui| match event {
+            hotkeys::Event::Pressed(hotkeys::Key::DoNotDisturb) => act(&ui, |m, now| m.toggle_dnd(now)),
+            hotkeys::Event::Pressed(hotkeys::Key::Note) => toggle_note(&ui),
+            hotkeys::Event::Registered(key, ok) => {
+                let (note, dnd) = TAKEN.get();
+                TAKEN.set(match key {
+                    hotkeys::Key::Note => (!ok, dnd),
+                    hotkeys::Key::DoNotDisturb => (note, !ok),
+                });
+                with_settings_window(show_shortcuts);
+            }
         });
     });
     match note::read() {

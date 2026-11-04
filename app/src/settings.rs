@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 
+use crate::hotkeys::Combo;
 use crate::{log, note};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -19,11 +20,14 @@ const RUN_VALUE: &str = "Nimbus";
 pub struct Settings {
     /// The clock counts 24 hours (19:30), or 12 with AM/PM.
     pub clock24: bool,
+    /// The shortcuts for the note and for do not disturb.
+    pub note_key: Combo,
+    pub dnd_key: Combo,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { clock24: true }
+        Settings { clock24: true, note_key: Combo::ctrl_alt(b'K'), dnd_key: Combo::ctrl_alt(b'F') }
     }
 }
 
@@ -36,11 +40,20 @@ fn path() -> PathBuf {
 pub fn parse(text: &str) -> Settings {
     let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let defaults = Settings::default();
-    Settings { clock24: value.get("clock24").and_then(Value::as_bool).unwrap_or(defaults.clock24) }
+    let combo = |key: &str| value.get("shortcuts").and_then(|s| s.get(key)).and_then(Value::as_str).and_then(Combo::parse);
+    Settings {
+        clock24: value.get("clock24").and_then(Value::as_bool).unwrap_or(defaults.clock24),
+        note_key: combo("note").unwrap_or(defaults.note_key),
+        dnd_key: combo("doNotDisturb").unwrap_or(defaults.dnd_key),
+    }
 }
 
 pub fn to_json(settings: &Settings) -> String {
-    serde_json::to_string_pretty(&json!({ "clock24": settings.clock24 })).unwrap_or_default()
+    let value = json!({
+        "clock24": settings.clock24,
+        "shortcuts": { "note": settings.note_key.to_text(), "doNotDisturb": settings.dnd_key.to_text() },
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_default()
 }
 
 pub fn load() -> Settings {
@@ -118,12 +131,14 @@ mod tests {
         assert_eq!(parse(""), Settings::default());
         assert_eq!(parse("not json"), Settings::default());
         assert_eq!(parse(r#"{"clock24": "yes"}"#), Settings::default());
+        assert_eq!(parse(r#"{"shortcuts": {"note": "Shift+K"}}"#), Settings::default());
         assert!(Settings::default().clock24);
+        assert_eq!(Settings::default().note_key.to_text(), "Ctrl+Alt+K");
     }
 
     #[test]
     fn the_settings_read_back_as_written() {
-        let s = Settings { clock24: false };
+        let s = Settings { clock24: false, note_key: Combo::parse("Ctrl+Shift+N").unwrap(), ..Settings::default() };
         assert_eq!(parse(&to_json(&s)), s);
     }
 }
