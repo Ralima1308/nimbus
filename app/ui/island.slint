@@ -2,14 +2,15 @@
 
 export enum OrbState { still, idle, working, waiting, error, finished }
 
-// The orb, drawn in a square of any size. Only the states that move use
-// animation-tick(), each inside its own `if`: a still orb asks for no
+// The orb, drawn in a square of any size. The core is always white; the ring
+// around it says what is going on (the owner, 2026-11-04). Only the states that
+// move use animation-tick(), each inside its own `if`: a still orb asks for no
 // frames at all.
 component Orb inherits Rectangle {
     in property <OrbState> state;
     property <length> core: self.width * 0.56;
 
-    if root.state == OrbState.still || root.state == OrbState.working || root.state == OrbState.error : Rectangle {
+    if root.state != OrbState.idle : Rectangle {
         width: root.core;
         height: self.width;
         border-radius: self.width / 2;
@@ -50,21 +51,15 @@ component Orb inherits Rectangle {
         }
     }
 
-    // Waiting for you: an amber ring and a pulse.
+    // Waiting for you: an amber ring pulses.
     if root.state == OrbState.waiting : Rectangle {
+        property <float> pulse: (1 - cos(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg)) / 2;
         width: root.width * 0.86;
         height: self.width;
         border-radius: self.width / 2;
         border-width: root.width / 16;
         border-color: #f5a524;
-    }
-    if root.state == OrbState.waiting : Rectangle {
-        property <float> pulse: (1 - cos(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg)) / 2;
-        width: root.core * (0.8 + 0.2 * self.pulse);
-        height: self.width;
-        border-radius: self.width / 2;
-        opacity: 0.55 + 0.45 * self.pulse;
-        background: #f5a524;
+        opacity: 0.45 + 0.55 * self.pulse;
     }
 
     // Something went wrong: the ring turns red and is broken.
@@ -92,26 +87,13 @@ component Orb inherits Rectangle {
         }
     }
 
-    // Done: green, with a check.
+    // Done: the ring turns green.
     if root.state == OrbState.finished : Rectangle {
         width: root.width * 0.86;
         height: self.width;
         border-radius: self.width / 2;
-        background: #2fbf71;
-    }
-    if root.state == OrbState.finished : Path {
-        width: root.width;
-        height: root.height;
-        viewbox-width: 40;
-        viewbox-height: 40;
-        fill: transparent;
-        stroke: white;
-        stroke-width: root.width / 11;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        MoveTo { x: 12.5; y: 20.5; }
-        LineTo { x: 17.5; y: 25.5; }
-        LineTo { x: 27.5; y: 14.5; }
+        border-width: root.width / 16;
+        border-color: #2fbf71;
     }
 }
 
