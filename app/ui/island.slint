@@ -934,13 +934,21 @@ component ShortcutButton inherits Rectangle {
     }
 }
 
+// One agent of the settings window: found on this machine, and whether
+// nimbus-hook is in its hook config.
+export struct AgentRow {
+    name: string,
+    found: bool,
+    installed: bool,
+}
+
 // The settings window (board "Nimbus · Einstellungen"), opened from the tray.
 export component SettingsWindow inherits Window {
     no-frame: true;
     title: "Nimbus";
     icon: root.app-icon;
     width: 520px;
-    height: 370px;
+    height: 620px;
     background: #141518;
 
     in property <image> app-icon;
@@ -950,6 +958,21 @@ export component SettingsWindow inherits Window {
     callback autostart-toggled(bool);
     callback drag();
     callback close-window();
+
+    // The agents: their rows, whether Coucou still runs, and a line after a write.
+    in property <[AgentRow]> agents;
+    in property <bool> coucou-running;
+    in property <string> agents-note;
+    callback agent-preview(int, bool);
+    // The change "Einrichten" or "Entfernen" would make, before anything is written.
+    in property <bool> preview-open;
+    in property <string> preview-title;
+    in property <string> preview-path;
+    in property <string> preview-diff;
+    in property <string> preview-backup;
+    in property <string> preview-error;
+    callback preview-cancel();
+    callback preview-write();
 
     // The shortcuts: their keys, whether another app holds them, and which
     // one records (0 none, 1 the note, 2 do not disturb).
@@ -1042,6 +1065,85 @@ export component SettingsWindow inherits Window {
         alignment: start;
 
         Text {
+            text: "AGENTEN";
+            color: #8e939c;
+            font-size: 11.5px;
+            font-weight: 600;
+            letter-spacing: 1.2px;
+        }
+        if root.coucou-running : Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: #2a2210;
+            Text {
+                x: 14px;
+                width: parent.width - 28px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: "Coucou läuft noch. Pausiere es, sonst antworten zwei Inseln.";
+                color: #fbc06a;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            border-radius: 10px;
+            background: #1a1c20;
+            VerticalLayout {
+                for agent[i] in root.agents : SettingRow {
+                    label: agent.name;
+                    last: i == root.agents.length - 1;
+                    if !agent.found : Text {
+                        x: parent.width - self.width - 14px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: "Nicht gefunden";
+                        color: #858a93;
+                        font-size: 12px;
+                    }
+                    if agent.found && !agent.installed : Pill {
+                        width: self.preferred-width;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        text: "Einrichten";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        size: 12px;
+                        clicked => { root.agent-preview(i, true); }
+                    }
+                    if agent.found && agent.installed : HorizontalLayout {
+                        width: self.preferred-width;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - 28px) / 2;
+                        height: 28px;
+                        spacing: 10px;
+                        Text {
+                            vertical-alignment: center;
+                            text: "Eingerichtet";
+                            color: #86efac;
+                            font-size: 12px;
+                        }
+                        Pill {
+                            text: "Entfernen";
+                            fill: #26292f;
+                            ink: #c9ccd2;
+                            size: 12px;
+                            clicked => { root.agent-preview(i, false); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.agents-note != "" : Text {
+            text: root.agents-note;
+            color: #858a93;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 14px; }
+        Text {
             text: "ALLGEMEIN";
             color: #8e939c;
             font-size: 11.5px;
@@ -1128,6 +1230,80 @@ export component SettingsWindow inherits Window {
                         color: #ff8a84;
                         font-size: 12px;
                     }
+                }
+            }
+        }
+    }
+
+    // "Einrichten" / "Entfernen": the exact change first, written after the click.
+    if root.preview-open : Rectangle {
+        y: 40px;
+        height: parent.height - 40px;
+        background: #141518;
+        TouchArea { }
+        VerticalLayout {
+            padding: 24px;
+            padding-top: 20px;
+            spacing: 12px;
+            Text {
+                text: root.preview-title;
+                color: #f5f6f8;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.preview-path;
+                color: #8e939c;
+                font-size: 11.5px;
+                font-family: "Cascadia Mono";
+                overflow: elide;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                background: #0b0c0e;
+                clip: true;
+                Flickable {
+                    content-height: diff.preferred-height + 20px;
+                    content-width: max(self.width, diff.preferred-width + 24px);
+                    diff := Text {
+                        x: 12px;
+                        y: 10px;
+                        text: root.preview-diff;
+                        color: #9398a1;
+                        font-size: 11.5px;
+                        font-family: "Cascadia Mono";
+                    }
+                }
+            }
+            if root.preview-backup != "" : Text {
+                text: "Sicherung: " + root.preview-backup;
+                color: #858a93;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if root.preview-error != "" : Text {
+                text: root.preview-error;
+                color: #ff8a84;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Pill {
+                    text: "Abbrechen";
+                    fill: #26292f;
+                    ink: #c9ccd2;
+                    clicked => { root.preview-cancel(); }
+                }
+                Pill {
+                    text: "Schreiben";
+                    fill: #3b9eff;
+                    ink: #0b0c0e;
+                    strong: true;
+                    enabled: root.preview-error == "";
+                    clicked => { root.preview-write(); }
                 }
             }
         }

@@ -30,7 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, SM_CXSCREEN, WS_EX_NOACTIVATE,
 };
 
+mod agents;
 mod clock;
+mod config_file;
 mod hotkeys;
 mod log;
 mod music;
@@ -58,6 +60,9 @@ thread_local! {
     static TAKEN: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// The settings window, made once and shown from the tray.
     static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
+    /// The change the settings window shows: for which agent, installing or
+    /// removing, and the fingerprint it was computed from.
+    static PREVIEW: RefCell<Option<(agents::Agent, bool, String)>> = const { RefCell::new(None) };
     /// Turns the clock over just after each minute.
     static CLOCK: Timer = Timer::default();
     /// The island's window, for taking and giving back the keyboard.
@@ -140,6 +145,49 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             window.set_app_icon(app_icon());
             window.set_clock24(CLOCK24.get());
             show_shortcuts(&window);
+            window.on_agent_preview(|index, install| {
+                let Some(&agent) = agents::ALL.get(index as usize) else { return };
+                let title = format!("{} {}", agent.name(), if install { "einrichten" } else { "entfernen" });
+                with_settings_window(|w| {
+                    w.set_preview_title(title.into());
+                    match agent.preview(install) {
+                        Ok(plan) => {
+                            let backup = std::path::Path::new(&plan.backup)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            w.set_preview_path(plan.path.into());
+                            w.set_preview_diff(plan.diff.trim_end().into());
+                            w.set_preview_backup(backup.into());
+                            w.set_preview_error("".into());
+                            PREVIEW.set(Some((agent, install, plan.fingerprint)));
+                        }
+                        Err(err) => {
+                            w.set_preview_path("".into());
+                            w.set_preview_diff("".into());
+                            w.set_preview_backup("".into());
+                            w.set_preview_error(err.into());
+                            PREVIEW.set(None);
+                        }
+                    }
+                    w.set_preview_open(true);
+                });
+            });
+            window.on_preview_cancel(|| {
+                PREVIEW.set(None);
+                with_settings_window(|w| w.set_preview_open(false));
+            });
+            window.on_preview_write(|| {
+                let Some((agent, install, fingerprint)) = PREVIEW.take() else { return };
+                with_settings_window(|w| match agent.write(install, &fingerprint) {
+                    Ok(_) => {
+                        w.set_preview_open(false);
+                        w.set_agents_note(if install { agent.after_write() } else { "" }.into());
+                        show_agents(w);
+                    }
+                    Err(err) => w.set_preview_error(err.into()),
+                });
+            });
             window.on_record(|which| {
                 // The old shortcuts let go while a new one is pressed.
                 hotkeys::set(vec![(hotkeys::Key::Note, None), (hotkeys::Key::DoNotDisturb, None)]);
@@ -217,6 +265,16 @@ fn with_settings_window(f: impl FnOnce(&SettingsWindow)) {
     });
 }
 
+/// The agents' rows and whether Coucou still runs, on the settings window.
+fn show_agents(window: &SettingsWindow) {
+    let rows: Vec<AgentRow> = agents::ALL
+        .iter()
+        .map(|a| AgentRow { name: a.name().into(), found: a.found(), installed: a.installed() })
+        .collect();
+    window.set_agents(ModelRc::new(VecModel::from(rows)));
+    window.set_coucou_running(agents::coucou_running());
+}
+
 /// The shortcuts' keys and whether another app holds them, on the settings window.
 fn show_shortcuts(window: &SettingsWindow) {
     CONFIG.with_borrow(|c| {
@@ -237,6 +295,8 @@ fn bindings() -> Vec<(hotkeys::Key, Option<hotkeys::Combo>)> {
 fn show_settings(island: &Island) {
     let Some(window) = settings_window(island) else { return };
     window.set_autostart(settings::autostart());
+    window.set_agents_note("".into());
+    show_agents(&window);
     let _ = window.show();
     window.window().with_winit_window(|w| w.focus_window());
 }
@@ -452,6 +512,8 @@ fn main() -> Result<(), slint::PlatformError> {
         MODEL.with_borrow_mut(|m| m.mouse_entered());
     }
     wire_card(&island);
+    // The relay the agents' hooks run, beside its folder's other files.
+    agents::ensure_relay();
     let loaded = settings::load();
     CLOCK24.set(loaded.clock24);
     CONFIG.set(loaded);
