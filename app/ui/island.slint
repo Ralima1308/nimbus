@@ -97,7 +97,7 @@ component Orb inherits Rectangle {
     }
 }
 
-export enum CardKind { none, approval, question }
+export enum CardKind { none, approval, question, notice }
 
 // One option of the question on screen.
 export struct Answer {
@@ -281,6 +281,16 @@ export component Island inherits Window {
 
     // Something is ticked in a pick-several question.
     in property <bool> any-picked;
+
+    // A Windows notification's card (board "Nimbus · Benachrichtigungen", A):
+    // the app's logo and its line ("Mail · gerade eben"), how many came before
+    // ("+2"), the title, the body, and what is left of its close time, 1 to 0.
+    in property <image> notice-logo;
+    in property <string> notice-app;
+    in property <string> notice-more;
+    in property <string> notice-title;
+    in property <string> notice-body;
+    in property <float> notice-left: 1;
 
     // Spotify: a song is loaded (the bar), and the folded line while it plays.
     in property <bool> music;
@@ -728,8 +738,98 @@ export component Island inherits Window {
             }
         }
 
+        // Open: a Windows notification. The app's logo stands where the orb
+        // is; the bar at the bottom drains while the close time runs.
+        if root.card == CardKind.notice && !root.note-open : Rectangle {
+            x: 12px;
+            y: 42px;
+            width: 616px;
+            height: 106px;
+            border-radius: 16px;
+            background: #141518;
+            clip: true;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: 220ms; }
+
+            Rectangle {
+                x: 22px;
+                y: 24px;
+                width: 58px;
+                height: 58px;
+                border-radius: 14px;
+                clip: true;
+                background: root.notice-logo.width > 0 ? transparent : #26292f;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.notice-logo;
+                    image-fit: contain;
+                }
+            }
+            HorizontalLayout {
+                x: 100px;
+                y: 18px;
+                width: parent.width - 118px;
+                height: 18px;
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    horizontal-stretch: 0;
+                    vertical-alignment: center;
+                    text: root.notice-app;
+                    color: #8e939c;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+                if root.notice-more != "" : Rectangle {
+                    horizontal-stretch: 0;
+                    width: more.preferred-width + 14px;
+                    border-radius: 9px;
+                    background: #26292f;
+                    more := Text {
+                        x: 7px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: root.notice-more;
+                        color: #c9ccd2;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+            }
+            Text {
+                x: 100px;
+                y: 38px;
+                width: parent.width - 118px;
+                text: root.notice-title;
+                color: #f5f6f8;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                x: 100px;
+                y: 62px;
+                width: parent.width - 118px;
+                height: 36px;
+                text: root.notice-body;
+                color: #9398a1;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            Rectangle {
+                x: 0;
+                y: parent.height - 2px;
+                width: parent.width * root.notice-left;
+                height: 2px;
+                background: #3b9eff;
+                opacity: 0.7;
+            }
+        }
+
         // Open: the card waiting for an answer.
-        if root.card != CardKind.none && !root.note-open : Rectangle {
+        if root.card != CardKind.none && root.card != CardKind.notice && !root.note-open : Rectangle {
             x: 12px;
             y: 42px;
             width: 616px;
@@ -853,8 +953,9 @@ export component Island inherits Window {
             width: root.open ? 58px : 22px;
             height: self.width;
             state: root.state;
-            // Do not disturb: pale when folded; open, its card shows the moon instead.
-            opacity: root.open && root.note-open ? 0
+            // Do not disturb: pale when folded; open, its card shows the moon
+            // instead. A notification's card has the app's logo in its place.
+            opacity: root.open && (root.note-open || root.card == CardKind.notice) ? 0
                 : !root.dnd && !(root.open && root.dnd-picking && root.card == CardKind.none) ? 1
                 : root.open && root.card == CardKind.none ? 0 : 0.45;
             animate opacity { duration: 220ms; }
@@ -942,6 +1043,14 @@ export struct AgentRow {
     installed: bool,
 }
 
+// One app of the settings window's notifications: its name, its logo, and
+// whether its notifications come up.
+export struct NoticeApp {
+    name: string,
+    logo: image,
+    on: bool,
+}
+
 // The settings window (board "Nimbus · Einstellungen"), opened from the tray.
 export component SettingsWindow inherits Window {
     no-frame: true;
@@ -985,6 +1094,14 @@ export component SettingsWindow inherits Window {
     callback cancel-record();
     // A key with its modifiers while recording; true when it became the shortcut.
     callback key-captured(string, bool, bool, bool, bool) -> bool;
+
+    // Windows notifications (board "Nimbus · Benachrichtigungen"): the switch,
+    // the apps, and whether Nimbus has the package identity they need.
+    in-out property <bool> notices-on;
+    in property <bool> notices-identity: true;
+    in property <[NoticeApp]> notice-apps;
+    callback notices-toggled(bool);
+    callback notice-app-toggled(int, bool);
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -1054,185 +1171,273 @@ export component SettingsWindow inherits Window {
         }
     }
 
-    VerticalLayout {
+    // The page scrolls once the apps make it longer than the window.
+    page := Flickable {
         y: 40px;
         height: parent.height - 40px;
-        padding-left: 24px;
-        padding-right: 24px;
-        padding-top: 20px;
-        padding-bottom: 24px;
-        spacing: 10px;
-        alignment: start;
+        content-height: content.preferred-height;
 
-        Text {
-            text: "AGENTEN";
-            color: #8e939c;
-            font-size: 11.5px;
-            font-weight: 600;
-            letter-spacing: 1.2px;
-        }
-        if root.coucou-running : Rectangle {
-            height: 40px;
-            border-radius: 10px;
-            background: #2a2210;
+        content := VerticalLayout {
+            width: root.width;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
+            spacing: 10px;
+            alignment: start;
+
             Text {
-                x: 14px;
-                width: parent.width - 28px;
-                height: parent.height;
-                vertical-alignment: center;
-                text: "Coucou läuft noch. Pausiere es, sonst antworten zwei Inseln.";
-                color: #fbc06a;
-                font-size: 12.5px;
-                overflow: elide;
+                text: "AGENTEN";
+                color: #8e939c;
+                font-size: 11.5px;
+                font-weight: 600;
+                letter-spacing: 1.2px;
             }
-        }
-        Rectangle {
-            border-radius: 10px;
-            background: #1a1c20;
-            VerticalLayout {
-                for agent[i] in root.agents : SettingRow {
-                    label: agent.name;
-                    last: i == root.agents.length - 1;
-                    if !agent.found : Text {
-                        x: parent.width - self.width - 14px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text: "Nicht gefunden";
-                        color: #858a93;
-                        font-size: 12px;
-                    }
-                    if agent.found && !agent.installed : Pill {
-                        width: self.preferred-width;
-                        x: parent.width - self.width - 12px;
-                        y: (parent.height - self.height) / 2;
-                        text: "Einrichten";
-                        fill: #3b9eff;
-                        ink: #0b0c0e;
-                        strong: true;
-                        size: 12px;
-                        clicked => { root.agent-preview(i, true); }
-                    }
-                    if agent.found && agent.installed : HorizontalLayout {
-                        width: self.preferred-width;
-                        x: parent.width - self.width - 12px;
-                        y: (parent.height - 28px) / 2;
-                        height: 28px;
-                        spacing: 10px;
-                        Text {
+            if root.coucou-running : Rectangle {
+                height: 40px;
+                border-radius: 10px;
+                background: #2a2210;
+                Text {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: "Coucou läuft noch. Pausiere es, sonst antworten zwei Inseln.";
+                    color: #fbc06a;
+                    font-size: 12.5px;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: #1a1c20;
+                VerticalLayout {
+                    for agent[i] in root.agents : SettingRow {
+                        label: agent.name;
+                        last: i == root.agents.length - 1;
+                        if !agent.found : Text {
+                            x: parent.width - self.width - 14px;
+                            height: parent.height;
                             vertical-alignment: center;
-                            text: "Eingerichtet";
-                            color: #86efac;
+                            text: "Nicht gefunden";
+                            color: #858a93;
                             font-size: 12px;
                         }
-                        Pill {
-                            text: "Entfernen";
-                            fill: #26292f;
-                            ink: #c9ccd2;
+                        if agent.found && !agent.installed : Pill {
+                            width: self.preferred-width;
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            text: "Einrichten";
+                            fill: #3b9eff;
+                            ink: #0b0c0e;
+                            strong: true;
                             size: 12px;
-                            clicked => { root.agent-preview(i, false); }
+                            clicked => { root.agent-preview(i, true); }
+                        }
+                        if agent.found && agent.installed : HorizontalLayout {
+                            width: self.preferred-width;
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - 28px) / 2;
+                            height: 28px;
+                            spacing: 10px;
+                            Text {
+                                vertical-alignment: center;
+                                text: "Eingerichtet";
+                                color: #86efac;
+                                font-size: 12px;
+                            }
+                            Pill {
+                                text: "Entfernen";
+                                fill: #26292f;
+                                ink: #c9ccd2;
+                                size: 12px;
+                                clicked => { root.agent-preview(i, false); }
+                            }
                         }
                     }
                 }
             }
-        }
-        if root.agents-note != "" : Text {
-            text: root.agents-note;
-            color: #858a93;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
+            if root.agents-note != "" : Text {
+                text: root.agents-note;
+                color: #858a93;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
 
-        Rectangle { height: 14px; }
-        Text {
-            text: "ALLGEMEIN";
-            color: #8e939c;
-            font-size: 11.5px;
-            font-weight: 600;
-            letter-spacing: 1.2px;
-        }
-        Rectangle {
-            border-radius: 10px;
-            background: #1a1c20;
-            VerticalLayout {
-                SettingRow {
-                    label: "24-Stunden-Uhr";
-                    Toggle {
-                        x: parent.width - self.width - 14px;
-                        y: (parent.height - self.height) / 2;
-                        checked <=> root.clock24;
-                        toggled(on) => { root.clock24-toggled(on); }
+            Rectangle { height: 14px; }
+            Text {
+                text: "BENACHRICHTIGUNGEN";
+                color: #8e939c;
+                font-size: 11.5px;
+                font-weight: 600;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: #1a1c20;
+                VerticalLayout {
+                    SettingRow {
+                        label: "Benachrichtigungen zeigen";
+                        last: root.notices-identity && root.notice-apps.length == 0;
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.notices-on;
+                            toggled(on) => { root.notices-toggled(on); }
+                        }
                     }
-                }
-                SettingRow {
-                    label: "Mit Windows starten";
-                    last: true;
-                    Toggle {
-                        x: parent.width - self.width - 14px;
-                        y: (parent.height - self.height) / 2;
-                        checked <=> root.autostart;
-                        toggled(on) => { root.autostart-toggled(on); }
+                    if !root.notices-identity : Rectangle {
+                        height: 48px;
+                        Text {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "Ohne Paket-Identität kommen keine Benachrichtigungen an.";
+                            color: #fbc06a;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                    }
+                    for app[i] in root.notice-apps : SettingRow {
+                        last: i == root.notice-apps.length - 1;
+                        Rectangle {
+                            x: 14px;
+                            y: (parent.height - self.height) / 2;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 6px;
+                            clip: true;
+                            background: app.logo.width > 0 ? transparent : #26292f;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: app.logo;
+                                image-fit: contain;
+                            }
+                        }
+                        Text {
+                            x: 46px;
+                            width: parent.width - 46px - 64px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: app.name;
+                            color: #f5f6f8;
+                            font-size: 13.5px;
+                            font-weight: 500;
+                            overflow: elide;
+                        }
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked: app.on;
+                            toggled(on) => { root.notice-app-toggled(i, on); }
+                        }
                     }
                 }
             }
-        }
 
-        Rectangle { height: 14px; }
-        Text {
-            text: "TASTENKÜRZEL";
-            color: #8e939c;
-            font-size: 11.5px;
-            font-weight: 600;
-            letter-spacing: 1.2px;
-        }
-        Rectangle {
-            border-radius: 10px;
-            background: #1a1c20;
-            VerticalLayout {
-                SettingRow {
-                    label: "Notiz";
-                    note := ShortcutButton {
-                        x: parent.width - self.width - 12px;
-                        y: (parent.height - self.height) / 2;
-                        keys: root.note-keys;
-                        recording: root.recording == 1;
-                        clicked => {
-                            keys.focus();
-                            root.record(1);
+            Rectangle { height: 14px; }
+            Text {
+                text: "ALLGEMEIN";
+                color: #8e939c;
+                font-size: 11.5px;
+                font-weight: 600;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: #1a1c20;
+                VerticalLayout {
+                    SettingRow {
+                        label: "24-Stunden-Uhr";
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.clock24;
+                            toggled(on) => { root.clock24-toggled(on); }
                         }
                     }
-                    if root.note-taken && root.recording != 1 : Text {
-                        x: note.x - self.width - 10px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text: "Belegt";
-                        color: #ff8a84;
-                        font-size: 12px;
+                    SettingRow {
+                        label: "Mit Windows starten";
+                        last: true;
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.autostart;
+                            toggled(on) => { root.autostart-toggled(on); }
+                        }
                     }
                 }
-                SettingRow {
-                    label: "Nicht stören";
-                    last: true;
-                    dnd := ShortcutButton {
-                        x: parent.width - self.width - 12px;
-                        y: (parent.height - self.height) / 2;
-                        keys: root.dnd-keys;
-                        recording: root.recording == 2;
-                        clicked => {
-                            keys.focus();
-                            root.record(2);
+            }
+
+            Rectangle { height: 14px; }
+            Text {
+                text: "TASTENKÜRZEL";
+                color: #8e939c;
+                font-size: 11.5px;
+                font-weight: 600;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: #1a1c20;
+                VerticalLayout {
+                    SettingRow {
+                        label: "Notiz";
+                        note := ShortcutButton {
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            keys: root.note-keys;
+                            recording: root.recording == 1;
+                            clicked => {
+                                keys.focus();
+                                root.record(1);
+                            }
+                        }
+                        if root.note-taken && root.recording != 1 : Text {
+                            x: note.x - self.width - 10px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "Belegt";
+                            color: #ff8a84;
+                            font-size: 12px;
                         }
                     }
-                    if root.dnd-taken && root.recording != 2 : Text {
-                        x: dnd.x - self.width - 10px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text: "Belegt";
-                        color: #ff8a84;
-                        font-size: 12px;
+                    SettingRow {
+                        label: "Nicht stören";
+                        last: true;
+                        dnd := ShortcutButton {
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            keys: root.dnd-keys;
+                            recording: root.recording == 2;
+                            clicked => {
+                                keys.focus();
+                                root.record(2);
+                            }
+                        }
+                        if root.dnd-taken && root.recording != 2 : Text {
+                            x: dnd.x - self.width - 10px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "Belegt";
+                            color: #ff8a84;
+                            font-size: 12px;
+                        }
                     }
                 }
             }
         }
+    }
+    // Where the page stands, while it scrolls.
+    if page.content-height > page.height : Rectangle {
+        x: parent.width - 7px;
+        y: page.y + (-page.content-y) / page.content-height * page.height;
+        width: 4px;
+        height: page.height * page.height / page.content-height;
+        border-radius: 2px;
+        background: #33363c;
     }
 
     // "Einrichten" / "Entfernen": the exact change first, written after the click.

@@ -3,6 +3,7 @@
 // of the current user. Reading it back from there means the switch can never
 // say something the registry does not.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -23,11 +24,22 @@ pub struct Settings {
     /// The shortcuts for the note and for do not disturb.
     pub note_key: Combo,
     pub dnd_key: Combo,
+    /// Windows notifications come up on the island ("Benachrichtigungen zeigen").
+    pub notifications: bool,
+    /// The apps whose notifications come up, by AppUserModelId, with the name
+    /// Windows gives them (for the list while Windows does not report them).
+    pub notification_apps: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { clock24: true, note_key: Combo::ctrl_alt(b'K'), dnd_key: Combo::ctrl_alt(b'F') }
+        Settings {
+            clock24: true,
+            note_key: Combo::ctrl_alt(b'K'),
+            dnd_key: Combo::ctrl_alt(b'F'),
+            notifications: false,
+            notification_apps: BTreeMap::new(),
+        }
     }
 }
 
@@ -45,6 +57,14 @@ pub fn parse(text: &str) -> Settings {
         clock24: value.get("clock24").and_then(Value::as_bool).unwrap_or(defaults.clock24),
         note_key: combo("note").unwrap_or(defaults.note_key),
         dnd_key: combo("doNotDisturb").unwrap_or(defaults.dnd_key),
+        notifications: value.get("notifications").and_then(Value::as_bool).unwrap_or(defaults.notifications),
+        notification_apps: value
+            .get("notificationApps")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, name)| Some((id.clone(), name.as_str()?.to_string())))
+            .collect(),
     }
 }
 
@@ -52,6 +72,8 @@ pub fn to_json(settings: &Settings) -> String {
     let value = json!({
         "clock24": settings.clock24,
         "shortcuts": { "note": settings.note_key.to_text(), "doNotDisturb": settings.dnd_key.to_text() },
+        "notifications": settings.notifications,
+        "notificationApps": settings.notification_apps,
     });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
@@ -140,5 +162,20 @@ mod tests {
     fn the_settings_read_back_as_written() {
         let s = Settings { clock24: false, note_key: Combo::parse("Ctrl+Shift+N").unwrap(), ..Settings::default() };
         assert_eq!(parse(&to_json(&s)), s);
+        let apps = BTreeMap::from([("MSTeams_8wekyb3d8bbwe!MSTeams".to_string(), "Microsoft Teams".to_string())]);
+        let s = Settings { notifications: true, notification_apps: apps, ..Settings::default() };
+        assert_eq!(parse(&to_json(&s)), s);
+    }
+
+    #[test]
+    fn notifications_start_off_with_no_app_and_unknown_keys_are_ignored() {
+        let old = r#"{"clock24": false, "shortcuts": {"note": "Ctrl+Alt+K"}, "somethingElse": [1]}"#;
+        let s = parse(old);
+        assert!(!s.clock24);
+        assert!(!s.notifications);
+        assert!(s.notification_apps.is_empty());
+        let odd = parse(r#"{"notifications": true, "notificationApps": {"a": "A", "b": 3}}"#);
+        assert!(odd.notifications);
+        assert_eq!(odd.notification_apps, BTreeMap::from([("a".to_string(), "A".to_string())]));
     }
 }

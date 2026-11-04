@@ -16,6 +16,7 @@
 #![windows_subsystem = "windows"]
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,7 @@ mod hotkeys;
 mod log;
 mod music;
 mod note;
+mod notifications;
 mod pipe;
 mod settings;
 mod state;
@@ -75,6 +77,14 @@ thread_local! {
     static NOTE_SAVE: Timer = Timer::default();
     /// The orb fixed by --state, for measuring.
     static FIXED: Cell<Option<OrbState>> = const { Cell::new(None) };
+    /// Nimbus runs with its package identity: Windows notifications reach it.
+    static IDENTITY: Cell<bool> = const { Cell::new(false) };
+    /// The apps' logos for the notification card, by AppUserModelId.
+    static LOGOS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    /// Drains the bar under a notification's card while its close time runs.
+    static BAR: Timer = Timer::default();
+    /// The name and the ids behind each app row of the settings window.
+    static NOTICE_IDS: RefCell<Vec<(String, Vec<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -90,6 +100,22 @@ fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) 
     }
     MODEL.with_borrow_mut(|m| m.set_song(song));
     apply(ui);
+}
+
+/// A logo's pixels as an image.
+fn logo_image(logo: &notifications::Logo) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&logo.rgba, logo.width, logo.height))
+}
+
+/// A Windows notification from the listener's thread, on the UI thread now.
+fn on_notice(ui: &Island, notice: state::Notice, logo: Option<notifications::Logo>) {
+    if let Some(logo) = logo {
+        LOGOS.with_borrow_mut(|l| l.insert(notice.app_id.clone(), logo_image(&logo)));
+    }
+    act(ui, |m, now| {
+        m.on_notice(notice, now);
+        vec![]
+    });
 }
 
 /// The window takes the keyboard while the note is open (`WS_EX_NOACTIVATE`
@@ -251,6 +277,32 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                     let _ = w.hide();
                 }
             });
+            window.on_notices_toggled(|on| {
+                CONFIG.with_borrow_mut(|c| {
+                    c.notifications = on;
+                    settings::save(c);
+                });
+                sync_notice_filter();
+                // Turned on, Windows asks once whether Nimbus may read them.
+                notifications::listen(on);
+            });
+            window.on_notice_app_toggled(|index, on| {
+                let Some((name, ids)) = NOTICE_IDS.with_borrow(|rows| rows.get(index as usize).cloned()) else { return };
+                CONFIG.with_borrow_mut(|c| {
+                    for id in ids {
+                        if on {
+                            c.notification_apps.insert(id, name.clone());
+                        } else {
+                            c.notification_apps.remove(&id);
+                        }
+                    }
+                    settings::save(c);
+                });
+                sync_notice_filter();
+                if on {
+                    notifications::ask();
+                }
+            });
             *slot = Some(window);
         }
         slot.as_ref().map(|w| w.clone_strong())
@@ -275,6 +327,49 @@ fn show_agents(window: &SettingsWindow) {
     window.set_coucou_running(agents::coucou_running());
 }
 
+/// The model hears which apps' notifications come up, as the settings have them.
+fn sync_notice_filter() {
+    let (on, apps) = CONFIG.with_borrow(|c| (c.notifications, c.notification_apps.keys().cloned().collect::<Vec<_>>()));
+    MODEL.with_borrow_mut(|m| m.set_notice_filter(on, apps));
+}
+
+/// The notifications' switch and apps on the settings window: those switched
+/// on at once, all of them once Windows has listed them (about a second, on a
+/// thread of its own). Without the package identity, a warning instead.
+fn show_notice_apps(window: &SettingsWindow) {
+    window.set_notices_on(CONFIG.with_borrow(|c| c.notifications));
+    window.set_notices_identity(IDENTITY.get());
+    if !IDENTITY.get() {
+        set_notice_rows(window, Vec::new());
+        return;
+    }
+    set_notice_rows(window, notifications::rows(&CONFIG.with_borrow(|c| c.notification_apps.clone()), Vec::new()));
+    let weak = window.as_weak();
+    let spawned = std::thread::Builder::new().name("nimbus-notification-apps".into()).spawn(move || {
+        let apps = notifications::apps();
+        let _ = weak.upgrade_in_event_loop(move |w| {
+            set_notice_rows(&w, notifications::rows(&CONFIG.with_borrow(|c| c.notification_apps.clone()), apps));
+        });
+    });
+    if let Err(err) = spawned {
+        log::line(format!("notifications: no thread for the list of apps: {err}"));
+    }
+}
+
+fn set_notice_rows(window: &SettingsWindow, rows: Vec<notifications::Row>) {
+    let on = CONFIG.with_borrow(|c| c.notification_apps.clone());
+    let apps: Vec<NoticeApp> = rows
+        .iter()
+        .map(|r| NoticeApp {
+            name: r.name.as_str().into(),
+            logo: r.logo.as_ref().map(logo_image).unwrap_or_default(),
+            on: r.ids.iter().any(|id| on.contains_key(id)),
+        })
+        .collect();
+    NOTICE_IDS.set(rows.into_iter().map(|r| (r.name, r.ids)).collect());
+    window.set_notice_apps(ModelRc::new(VecModel::from(apps)));
+}
+
 /// The shortcuts' keys and whether another app holds them, on the settings window.
 fn show_shortcuts(window: &SettingsWindow) {
     CONFIG.with_borrow(|c| {
@@ -297,6 +392,7 @@ fn show_settings(island: &Island) {
     window.set_autostart(settings::autostart());
     window.set_agents_note("".into());
     show_agents(&window);
+    show_notice_apps(&window);
     let _ = window.show();
     window.window().with_winit_window(|w| w.focus_window());
 }
@@ -354,8 +450,23 @@ fn apply(ui: &Island) {
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
     MODEL.with_borrow(|m| {
-        show_card(ui, m.card());
+        show_card(ui, m.card(), m.notice());
         show_overview(ui, m.overview());
+    });
+    // The bar under a notification's card drains while its close time runs.
+    let draining = MODEL.with_borrow(|m| m.notice_until().is_some());
+    ui.set_notice_left(MODEL.with_borrow(|m| m.notice_left(Instant::now())));
+    BAR.with(|t| {
+        if !draining {
+            t.stop();
+        } else if !t.running() {
+            let weak = ui.as_weak();
+            t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_notice_left(MODEL.with_borrow(|m| m.notice_left(Instant::now())));
+                }
+            });
+        }
     });
     WAKE.with(|t| match due {
         Some(at) => {
@@ -391,10 +502,26 @@ fn show_overview(ui: &Island, overview: Option<state::Overview>) {
     ui.set_ov_other_state(orb_state(other_state));
 }
 
-/// The card's lines and answers, as the cards board on the mockup canvas has them.
-fn show_card(ui: &Island, card: Option<&state::Card>) {
-    let Some(card) = card else {
+/// A Windows notification's card (board "Nimbus · Benachrichtigungen", A).
+fn show_notice(ui: &Island, shown: Option<&state::ShownNotice>) {
+    let Some(shown) = shown else {
         ui.set_card(CardKind::None);
+        return;
+    };
+    let n = &shown.notice;
+    ui.set_card(CardKind::Notice);
+    ui.set_notice_logo(LOGOS.with_borrow(|l| l.get(&n.app_id).cloned()).unwrap_or_default());
+    ui.set_notice_app(format!("{} · gerade eben", n.app).into());
+    ui.set_notice_more(if shown.more > 0 { format!("+{}", shown.more) } else { String::new() }.into());
+    ui.set_notice_title(n.title.as_str().into());
+    ui.set_notice_body(n.body.as_str().into());
+}
+
+/// The card's lines and answers, as the cards board on the mockup canvas has
+/// them; without one, a notification's.
+fn show_card(ui: &Island, card: Option<&state::Card>, notice: Option<&state::ShownNotice>) {
+    let Some(card) = card else {
+        show_notice(ui, notice);
         return;
     };
     let from = format!("{} · {}", card.agent, card.project);
@@ -519,7 +646,9 @@ fn package_identity() -> Option<String> {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
-    log::line(match package_identity() {
+    let identity = package_identity();
+    IDENTITY.set(identity.is_some());
+    log::line(match identity {
         Some(name) => format!("package identity: {name}"),
         None => "no package identity".to_string(),
     });
@@ -539,6 +668,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let loaded = settings::load();
     CLOCK24.set(loaded.clock24);
     CONFIG.set(loaded);
+    sync_notice_filter();
     tick_clock(&island);
     let weak_tray = island.as_weak();
     tray::start(move |action| {
@@ -705,6 +835,16 @@ fn main() -> Result<(), slint::PlatformError> {
     pipe::start(move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| on_hook(&ui, event));
     });
+
+    // Windows notifications, from the listener's thread to the UI thread.
+    if IDENTITY.get() {
+        let weak_notices = island.as_weak();
+        notifications::start(CONFIG.with_borrow(|c| c.notifications), move |notice, logo| {
+            let _ = weak_notices.upgrade_in_event_loop(move |ui| on_notice(&ui, notice, logo));
+        });
+    } else {
+        log::line("notifications: no package identity, not listening");
+    }
 
     slint::run_event_loop()
 }

@@ -8,8 +8,13 @@
 // Time comes in as an `Instant` with every call, so the tests can move the
 // clock. Nothing here starts a timer: `next_deadline` says when `tick` is due,
 // and main.rs arms one single-shot timer for it.
+//
+// Windows notifications (notifications.rs) follow Coucou's
+// src/island/notifications.ts: a card that opens the island and folds by
+// itself, from the apps switched on only, waiting behind Claude's card or the
+// open note, dropped in do not disturb.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -23,6 +28,9 @@ pub const HIDE_AFTER: Duration = Duration::from_secs(60);
 /// A card comes up under a pointer that was busy with something else: clicks
 /// in this first moment are not meant for it (views.ts CLICK_GUARD_MS).
 pub const CLICK_GUARD: Duration = Duration::from_millis(600);
+/// How long a notification's card stays open (Coucou's notificationCloseInterval,
+/// 3 s by default, the owner's pick in Coucou 0.7.29).
+pub const NOTICE_FOR: Duration = Duration::from_secs(3);
 
 /// Agents whose permission requests the relay waits on (hook/src/reply.rs
 /// `takes_decisions`; Claude's desktop app runs the same hooks as Claude Code).
@@ -94,6 +102,26 @@ impl Card {
             Ask::Questions { list, index, .. } => one_line(&list[*index].text, 60),
         }
     }
+}
+
+/// A Windows notification, as notifications.rs reads it. Its app's logo stays
+/// with main.rs, by `app_id`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub app_id: String,
+    /// The app's name: "Windows PowerShell".
+    pub app: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The notification card on screen.
+pub struct ShownNotice {
+    pub notice: Notice,
+    /// How many came before it while the card was up: "+2".
+    pub more: u32,
+    /// When the island folds; None while the pointer is on it.
+    until: Option<Instant>,
 }
 
 fn agent_name(tag: &str) -> &'static str {
@@ -297,6 +325,15 @@ pub struct Model {
     dnd_minute_at: Option<Instant>,
     /// The note is open: it holds the island open and a card back (Coucou 0.7.40, 0.7.41).
     note_open: bool,
+    /// Notifications come up at all ("Benachrichtigungen zeigen"), and from
+    /// which apps, by AppUserModelId.
+    notices_on: bool,
+    notice_apps: HashSet<String>,
+    /// The notification card on screen.
+    notice: Option<ShownNotice>,
+    /// The newest notification that came behind a card or the open note, and
+    /// since when its close time counts.
+    held: Option<(Notice, Instant)>,
 }
 
 /// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
@@ -352,6 +389,10 @@ impl Model {
             dnd: Dnd::Off,
             dnd_minute_at: None,
             note_open: false,
+            notices_on: false,
+            notice_apps: HashSet::new(),
+            notice: None,
+            held: None,
         }
     }
 
@@ -359,16 +400,19 @@ impl Model {
         self.note_open
     }
 
-    /// The note button or Ctrl+Alt+K: the island opens on the note.
+    /// The note button or Ctrl+Alt+K: the island opens on the note, in place
+    /// of a notification's card.
     pub fn open_note(&mut self) {
         self.note_open = true;
+        self.notice = None;
         self.hide_at = None;
         self.view = View::Open;
     }
 
     /// The note goes (its button, Ctrl+Alt+K, Esc, a click elsewhere). A card
     /// it held back comes up now; otherwise the island folds unless the
-    /// pointer is on it.
+    /// pointer is on it. A notification it held back counts its close time
+    /// from now, and comes up unless a card still holds it.
     pub fn close_note(&mut self, now: Instant) {
         self.note_open = false;
         match &self.card {
@@ -376,6 +420,71 @@ impl Model {
             _ if !self.hovered => self.fold(now),
             _ => {}
         }
+        if let Some((_, since)) = &mut self.held {
+            *since = now;
+        }
+        self.release_held(now);
+    }
+
+    /// The settings: notifications on or off, and the apps switched on.
+    pub fn set_notice_filter(&mut self, on: bool, apps: impl IntoIterator<Item = String>) {
+        self.notices_on = on;
+        self.notice_apps = apps.into_iter().collect();
+    }
+
+    /// A Windows notification. From an app switched on, it opens the island on
+    /// its card, or waits behind Claude's card or the open note (the newest
+    /// only). Do not disturb drops it: Windows keeps it in its centre.
+    pub fn on_notice(&mut self, notice: Notice, now: Instant) {
+        if !self.notices_on || !self.notice_apps.contains(&notice.app_id) || self.dnd != Dnd::Off {
+            return;
+        }
+        if self.card.is_some() || self.note_open {
+            self.held = Some((notice, now));
+            return;
+        }
+        self.show_notice(notice, now);
+    }
+
+    /// The card comes up, in place of one on screen, whose count it carries
+    /// on. Its close time starts now, or once the pointer has left.
+    fn show_notice(&mut self, notice: Notice, now: Instant) {
+        let more = self.notice.as_ref().map_or(0, |shown| shown.more + 1);
+        let until = (!self.hovered).then(|| now + NOTICE_FOR);
+        self.notice = Some(ShownNotice { notice, more, until });
+        self.view = View::Open;
+        self.hide_at = None;
+    }
+
+    /// The notification that waited comes up once neither a card nor the note
+    /// holds it, unless it is older than its close time by then.
+    fn release_held(&mut self, now: Instant) {
+        if self.card.is_some() || self.note_open || self.dnd != Dnd::Off {
+            return;
+        }
+        let Some((notice, since)) = self.held.take() else { return };
+        if now.saturating_duration_since(since) <= NOTICE_FOR {
+            self.show_notice(notice, now);
+        }
+    }
+
+    /// The notification card on screen, while no other card is.
+    pub fn notice(&self) -> Option<&ShownNotice> {
+        self.notice.as_ref()
+    }
+
+    /// What is left of the card's close time, from 1 to 0, for the bar that
+    /// drains under it; 1 while the pointer holds it.
+    pub fn notice_left(&self, now: Instant) -> f32 {
+        match self.notice_until() {
+            Some(until) => until.saturating_duration_since(now).as_secs_f32() / NOTICE_FOR.as_secs_f32(),
+            None => 1.0,
+        }
+    }
+
+    /// The card's close time runs: when the island folds.
+    pub fn notice_until(&self) -> Option<Instant> {
+        self.notice.as_ref().and_then(|n| n.until)
     }
 
     #[cfg(test)]
@@ -384,8 +493,8 @@ impl Model {
     }
 
     /// Turns do not disturb on (a duration from the picker, or without an end)
-    /// or off. Turning it on hands a waiting card back to its terminal and
-    /// folds the island.
+    /// or off. Turning it on hands a waiting card back to its terminal, drops
+    /// the notifications, and folds the island.
     pub fn set_dnd(&mut self, dnd: Dnd, now: Instant) -> Vec<Reply> {
         self.dnd = dnd;
         self.dnd_minute_at = match dnd {
@@ -396,6 +505,8 @@ impl Model {
             return vec![];
         }
         self.note_open = false;
+        self.notice = None;
+        self.held = None;
         let replies = self.card.as_ref().map(|c| vec![Reply::Decline(c.request_id.clone())]).unwrap_or_default();
         self.end_card(now);
         self.hovered = false;
@@ -511,7 +622,13 @@ impl Model {
 
     /// The next moment `tick` has something to do, if any.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.sessions.values().filter_map(|s| s.idle_at).chain(self.hide_at).chain(self.dnd_minute_at).min()
+        self.sessions
+            .values()
+            .filter_map(|s| s.idle_at)
+            .chain(self.hide_at)
+            .chain(self.dnd_minute_at)
+            .chain(self.notice_until())
+            .min()
     }
 
     pub fn tick(&mut self, now: Instant) {
@@ -535,18 +652,28 @@ impl Model {
                 self.view = View::Hidden;
             }
         }
+        // The notification's card has had its time: the island folds.
+        if self.notice_until().is_some_and(|at| at <= now) {
+            self.notice = None;
+            self.fold(now);
+        }
     }
 
-    /// Over the island, hidden or folded, it opens all the way.
+    /// Over the island, hidden or folded, it opens all the way. A
+    /// notification's card stays while the pointer is on it.
     pub fn mouse_entered(&mut self) {
         self.hovered = true;
         self.hide_at = None;
         self.view = View::Open;
+        if let Some(shown) = &mut self.notice {
+            shown.until = None;
+        }
     }
 
     /// The island folds the moment the pointer leaves, and hides a minute
     /// later. A card waiting for an answer keeps it open; one folded away with
-    /// "Später" folds it again and keeps it on screen.
+    /// "Später" folds it again and keeps it on screen. A notification's card
+    /// stays open for its whole close time again.
     pub fn mouse_left(&mut self, now: Instant) {
         self.hovered = false;
         if self.note_open {
@@ -555,7 +682,10 @@ impl Model {
         match &self.card {
             Some(card) if !card.folded => {}
             Some(_) => self.view = View::Compact,
-            None => self.fold(now),
+            None => match &mut self.notice {
+                Some(shown) => shown.until = Some(now + NOTICE_FOR),
+                None => self.fold(now),
+            },
         }
     }
 
@@ -581,7 +711,7 @@ impl Model {
     }
 
     /// The card goes: its session carries on, and the island folds unless the
-    /// pointer is on it.
+    /// pointer is on it, or a notification that waited behind it comes up.
     fn end_card(&mut self, now: Instant) {
         let Some(card) = self.card.take() else { return };
         if let Some(s) = self.sessions.get_mut(&card.key) {
@@ -591,6 +721,7 @@ impl Model {
         if !self.hovered {
             self.fold(now);
         }
+        self.release_held(now);
     }
 
     /// The relay stopped waiting on this request: the card would answer nothing.
@@ -820,6 +951,8 @@ impl Model {
         if !last_component(cwd).is_empty() {
             session.project = last_component(cwd).to_string();
         }
+        // Claude's card takes the place of a notification's.
+        self.notice = None;
         self.card = Some(Card {
             request_id: id.to_string(),
             agent: agent_name(&key.0),
@@ -1745,5 +1878,222 @@ mod tests {
         m.set_dnd(Dnd::Endless, now);
         assert!(!m.note_open());
         assert_eq!(m.view(), View::Compact);
+    }
+
+    fn notice(app_id: &str, title: &str) -> Notice {
+        Notice { app_id: app_id.into(), app: "Mail".into(), title: title.into(), body: String::new() }
+    }
+
+    /// Notifications on, from the app "mail".
+    fn listening() -> Model {
+        let mut m = Model::new();
+        m.set_notice_filter(true, ["mail".to_string()]);
+        m
+    }
+
+    fn shown(m: &Model) -> Option<(&str, u32)> {
+        m.notice().map(|n| (n.notice.title.as_str(), n.more))
+    }
+
+    #[test]
+    fn a_notification_opens_the_island_and_folds_after_its_time() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+        assert_eq!(m.next_deadline(), Some(now + NOTICE_FOR));
+        assert_eq!(m.notice_left(now + NOTICE_FOR / 2), 0.5);
+        m.tick(now + NOTICE_FOR - Duration::from_millis(1));
+        assert_eq!(m.view(), View::Open);
+        m.tick(now + NOTICE_FOR);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.next_deadline(), Some(now + NOTICE_FOR + HIDE_AFTER));
+    }
+
+    #[test]
+    fn a_notification_over_a_hidden_island_opens_it() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        m.on_notice(notice("mail", "Anna"), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Open);
+    }
+
+    #[test]
+    fn only_apps_switched_on_and_only_with_the_switch_on() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("chat", "Ben"), now);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+        m.set_notice_filter(false, ["mail".to_string()]);
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+    }
+
+    #[test]
+    fn a_newer_one_takes_the_place_counts_the_ones_before_and_restarts_the_time() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        m.on_notice(notice("mail", "Ben"), now + Duration::from_secs(1));
+        m.on_notice(notice("mail", "Cleo"), later);
+        assert_eq!(shown(&m), Some(("Cleo", 2)));
+        assert_eq!(m.next_deadline(), Some(later + NOTICE_FOR));
+        // Once the card has folded, the next one counts afresh.
+        m.tick(later + NOTICE_FOR);
+        m.on_notice(notice("mail", "Dana"), later + NOTICE_FOR);
+        assert_eq!(shown(&m), Some(("Dana", 0)));
+    }
+
+    #[test]
+    fn the_pointer_holds_the_card_and_leaving_gives_it_its_whole_time_again() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        m.mouse_entered();
+        assert_eq!(m.next_deadline(), None);
+        assert_eq!(m.notice_left(now + NOTICE_FOR * 5), 1.0);
+        m.tick(now + NOTICE_FOR * 5);
+        assert!(m.notice().is_some());
+        let left = now + NOTICE_FOR * 5;
+        m.mouse_left(left);
+        assert_eq!(m.view(), View::Open, "it does not fold at once");
+        assert_eq!(m.next_deadline(), Some(left + NOTICE_FOR));
+        m.tick(left + NOTICE_FOR);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn under_the_pointer_a_new_card_waits_for_it_to_leave() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.mouse_entered();
+        m.on_notice(notice("mail", "Anna"), now);
+        assert_eq!(m.next_deadline(), None);
+        m.mouse_left(now);
+        assert_eq!(m.next_deadline(), Some(now + NOTICE_FOR));
+    }
+
+    #[test]
+    fn behind_a_card_the_newest_waits_and_comes_up_when_it_goes() {
+        let now = Instant::now();
+        let mut m = listening();
+        bash(&mut m, "r1", now);
+        m.on_notice(notice("mail", "Anna"), now);
+        m.on_notice(notice("mail", "Ben"), now + Duration::from_secs(1));
+        assert!(m.notice().is_none());
+        let answered = now + Duration::from_secs(2);
+        m.decide(true, answered);
+        assert_eq!(shown(&m), Some(("Ben", 0)));
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.next_deadline(), Some(answered + NOTICE_FOR));
+    }
+
+    #[test]
+    fn behind_a_card_it_is_dropped_once_older_than_its_time() {
+        let now = Instant::now();
+        let mut m = listening();
+        bash(&mut m, "r1", now);
+        m.on_notice(notice("mail", "Anna"), now);
+        m.decide(true, now + NOTICE_FOR + Duration::from_millis(1));
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn a_card_folded_with_later_still_holds_it_back() {
+        let now = Instant::now();
+        let mut m = listening();
+        bash(&mut m, "r1", now);
+        m.later();
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+        m.approval_gone("r1", now + Duration::from_secs(1));
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn claudes_card_takes_the_place_of_a_notification() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        bash(&mut m, "r1", now);
+        assert!(m.notice().is_none());
+        m.decide(true, now + CLICK_GUARD);
+        assert!(m.notice().is_none(), "it does not come back");
+    }
+
+    #[test]
+    fn behind_the_note_it_waits_and_its_time_counts_from_when_the_note_goes() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.open_note();
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        assert!(m.note_open());
+        let closed = now + NOTICE_FOR * 20;
+        m.close_note(closed);
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.next_deadline(), Some(closed + NOTICE_FOR));
+    }
+
+    #[test]
+    fn behind_the_note_and_a_card_its_time_counts_from_the_note_then_the_card_decides() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.open_note();
+        bash(&mut m, "r1", now);
+        m.on_notice(notice("mail", "Anna"), now);
+        let closed = now + NOTICE_FOR * 20;
+        m.close_note(closed);
+        assert!(m.notice().is_none(), "the card is up now");
+        m.decide(true, closed + NOTICE_FOR);
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_note_takes_the_place_of_a_notification() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        m.open_note();
+        assert!(m.notice().is_none());
+        m.close_note(now);
+        assert!(m.notice().is_none());
+    }
+
+    #[test]
+    fn do_not_disturb_drops_notifications() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.set_dnd(Dnd::Endless, now);
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn turning_do_not_disturb_on_drops_the_one_on_screen_and_the_one_waiting() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("mail", "Anna"), now);
+        m.set_dnd(Dnd::Endless, now);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+
+        let mut m = listening();
+        bash(&mut m, "r1", now);
+        m.on_notice(notice("mail", "Anna"), now);
+        m.set_dnd(Dnd::Endless, now);
+        m.set_dnd(Dnd::Off, now);
+        assert!(m.notice().is_none());
     }
 }

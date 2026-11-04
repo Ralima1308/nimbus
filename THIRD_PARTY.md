@@ -17,6 +17,7 @@ Each file taken over says so in its first line.
 | `app/src/agents.rs` | `src-tauri/src/hooks.rs`, `src-tauri/src/agents.rs` | Claude Code, Codex and Antigravity CLI only; no status line; `nimbus` as Antigravity's group; "Nicht gefunden" from the agent's folder |
 | `app/src/note.rs` | `src-tauri/src/note.rs` | its own folder; the write beside the file and the rename done here (Coucou's `config_file::replace`, without its link handling) |
 | `app/identity/package/AppxManifest.xml`, `app/nimbus.exe.manifest` | `src-tauri/identity/package/AppxManifest.xml`, `src-tauri/coucou.exe.manifest` | Nimbus's names and publisher (CN=Nimbus), its own logo; the exe manifest has no Common Controls, a Windows 10 compatibility entry instead |
+| `app/src/notifications.rs` | `src-tauri/src/notifications.rs`, `src/core/notifications.ts` (appRows) | one thread taking commands (listen, ask, a new notification) instead of a generation counter; a callback instead of Tauri's events; the logos decoded into pixels with `image` (96 px) instead of data URLs; no colour wash |
 | `app/src/music.rs` | `src-tauri/src/spotify.rs` | the title, the artist, the cover and three buttons only (no position, shuffle, repeat or "open"); always on; a callback instead of Tauri's events; the cover decoded with `image` |
 
 ## MIT licence
