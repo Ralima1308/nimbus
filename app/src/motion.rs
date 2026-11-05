@@ -1,9 +1,157 @@
 // The island's motion that can be decided without a window (the design pass
-// of 2026-11-04): which change of the orb ticks its ring, and how the card
-// place of the open island changes, also as the island folds. island.slint
-// plays it, main.rs feeds it at every apply.
+// of 2026-11-04): which change of the orb ticks its ring, how the card place
+// of the open island changes, also as the island folds, and the island's
+// shape as it opens and folds. island.slint plays it, main.rs feeds it at
+// every apply. `Tracked` and `Shape` are taken from coucou-windows
+// (src/core/anim.ts `Spring`, `Tracked`, `closeCurve`; src/island/island.ts
+// `animateGeometry`, MIT, Copyright (c) 2026 Louis Raillé).
+
+use std::time::Instant;
 
 use crate::state::Orb;
+
+/// CSS's cubic-bezier(x1, y1, x2, y2) at `t`, 0 to 1. The curve's x grows
+/// with its parameter, so halving finds the point.
+pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if at(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(y1, y2, (lo + hi) / 2.0)
+}
+
+/// Coucou's spring for what grows, SwiftUI's `.spring(response: 0.5,
+/// dampingFraction: 0.72)` as the macOS app has it: a little past its place
+/// after about 360 ms (3.8 %), to the hundredth of a pixel after about 1.2 s.
+const RESPONSE: f32 = 0.5;
+const DAMPING: f32 = 0.72;
+/// Coucou's curve for what shrinks: 340 ms, no overshoot.
+const CLOSE_MS: f32 = 340.0;
+const CLOSE: [f32; 4] = [0.45, 0.0, 0.2, 1.0];
+
+/// One value of the island's shape on its way to its target, by Coucou's
+/// spring or its close curve.
+#[derive(Clone, Copy, Debug)]
+struct Tracked {
+    value: f32,
+    target: f32,
+    velocity: f32,
+    /// On the close curve: where it started, and when.
+    curve: Option<(f32, Instant)>,
+    moving: bool,
+}
+
+impl Tracked {
+    fn new(value: f32) -> Self {
+        Tracked { value, target: value, velocity: 0.0, curve: None, moving: false }
+    }
+
+    /// Springs to `to`; a spring already running keeps its speed, one coming
+    /// off the curve starts from rest where it stands.
+    fn spring_to(&mut self, to: f32) {
+        self.target = to;
+        self.curve = None;
+        self.moving = true;
+    }
+
+    /// Runs the close curve from where it stands to `to`.
+    fn curve_to(&mut self, to: f32, now: Instant) {
+        self.target = to;
+        self.velocity = 0.0;
+        self.curve = Some((self.value, now));
+        self.moving = true;
+    }
+
+    /// `dt` seconds on, the curve read at `now`.
+    fn step(&mut self, dt: f32, now: Instant) {
+        if !self.moving {
+            return;
+        }
+        if let Some((from, start)) = self.curve {
+            let p = (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / CLOSE_MS).min(1.0);
+            self.value = from + (self.target - from) * bezier(CLOSE, p);
+            if p >= 1.0 {
+                self.curve = None;
+                self.moving = false;
+            }
+            return;
+        }
+        // Sub-stepped at 240 Hz, so a late frame never shakes it.
+        let w = std::f32::consts::TAU / RESPONSE;
+        let steps = (dt * 240.0).ceil().max(1.0);
+        let h = dt / steps;
+        for _ in 0..steps as u32 {
+            let acc = w * w * (self.target - self.value) - 2.0 * DAMPING * w * self.velocity;
+            self.velocity += acc * h;
+            self.value += self.velocity * h;
+        }
+        if (self.target - self.value).abs() < 0.01 && self.velocity.abs() < 0.05 {
+            self.value = self.target;
+            self.velocity = 0.0;
+            self.moving = false;
+        }
+    }
+}
+
+/// The island's shape as Coucou's island opens and folds: the island's width,
+/// height and corner radius, then the orb's x, y and width, in px.
+pub struct Shape {
+    values: [Tracked; 6],
+    /// The last frame, for the spring's step.
+    last: Instant,
+}
+
+impl Shape {
+    pub fn new(at: [f32; 6], now: Instant) -> Self {
+        Shape { values: at.map(Tracked::new), last: now }
+    }
+
+    /// Heads for `to`. The island's width, height and corners spring where
+    /// they grow and run the close curve where they shrink; the orb springs
+    /// either way, as Coucou's Mochi does.
+    pub fn aim(&mut self, to: [f32; 6], now: Instant) {
+        if !self.values.iter().any(|v| v.moving) {
+            self.last = now;
+        }
+        for (i, (v, to)) in self.values.iter_mut().zip(to).enumerate() {
+            if to == v.target {
+                continue;
+            }
+            if i < 3 && to < v.target {
+                v.curve_to(to, now);
+            } else {
+                v.spring_to(to);
+            }
+        }
+    }
+
+    /// At `to` at once (Windows' animation effects off).
+    pub fn set(&mut self, to: [f32; 6]) {
+        self.values = to.map(Tracked::new);
+    }
+
+    /// Where it stands at `now`, and whether it still moves.
+    pub fn frame(&mut self, now: Instant) -> ([f32; 6], bool) {
+        let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
+        self.last = now;
+        for v in &mut self.values {
+            v.step(dt, now);
+        }
+        (self.values.map(|v| v.value), self.values.iter().any(|v| v.moving))
+    }
+}
 
 /// A spring as Apple describes it (WWDC23 "Animate with springs"): how far it
 /// has come `ms` into its run, for a perceptual `duration` and a `bounce`
@@ -84,8 +232,8 @@ pub struct Motion {
 /// A card going back to the overview, or to a card of another kind.
 const LEAVE: Exit = Exit { rise: 0.0, ms: 150 };
 /// A card going as the island folds: it fades out with the rest of the open
-/// content (island.slint's `content-shown`, 100 ms).
-const FOLD: Exit = Exit { rise: 0.0, ms: 100 };
+/// content (island.slint's `content-shown`, 200 ms).
+const FOLD: Exit = Exit { rise: 0.0, ms: 200 };
 /// A card coming up: 4 px down from above (the refined board).
 const ENTER: Entrance = Entrance { from: -4.0, ms: 220 };
 /// A card taking the place of one of its kind: the old rises 10 px, the new
@@ -122,6 +270,91 @@ mod tests {
         assert!((spring(1000.0, 400.0, 0.1) - 1.0).abs() < 0.002);
         // Without bounce it never passes its place.
         assert!((1..200).all(|i| spring(i as f32 * 5.0, 280.0, 0.0) <= 1.0));
+    }
+
+    const FOLDED: [f32; 6] = [288.0, 32.0, 14.0, 21.0, 5.0, 22.0];
+    const OPEN: [f32; 6] = [640.0, 160.0, 22.0, 34.0, 66.0, 58.0];
+
+    /// The shape from `from` heading for `to`, frame by frame every 16 ms:
+    /// each frame's values, until it rests (at most 3 s).
+    fn run(from: [f32; 6], to: [f32; 6]) -> Vec<[f32; 6]> {
+        let t0 = Instant::now();
+        let mut shape = Shape::new(from, t0);
+        shape.aim(to, t0);
+        let mut frames = Vec::new();
+        for i in 1..=190 {
+            let (values, moving) = shape.frame(t0 + std::time::Duration::from_millis(i * 16));
+            frames.push(values);
+            if !moving {
+                break;
+            }
+        }
+        frames
+    }
+
+    /// How far value `i` has come in `frame`, 0 at `from`, 1 at `to`.
+    fn progress(frame: &[f32; 6], i: usize) -> f32 {
+        (frame[i] - FOLDED[i]) / (OPEN[i] - FOLDED[i])
+    }
+
+    #[test]
+    fn opening_springs_as_coucous_island() {
+        let frames = run(FOLDED, OPEN);
+        // 96 ms and 208 ms in: SwiftUI's spring (0.5 s, 0.72) is at 40 % and 88 %.
+        assert!((progress(&frames[5], 0) - 0.40).abs() < 0.03, "{}", progress(&frames[5], 0));
+        assert!((progress(&frames[12], 1) - 0.88).abs() < 0.03, "{}", progress(&frames[12], 1));
+        let peak = frames.iter().map(|f| progress(f, 0)).fold(0.0_f32, f32::max);
+        assert!(peak > 1.03 && peak < 1.045, "a little past its place: {peak}");
+        assert!(frames.len() < 90, "at rest within about 1.2 s: {} frames", frames.len());
+        assert_eq!(*frames.last().unwrap(), OPEN);
+    }
+
+    #[test]
+    fn folding_runs_the_close_curve_and_the_orb_springs() {
+        let frames = run(OPEN, FOLDED);
+        // The island: 340 ms, never past its place.
+        for i in 0..3 {
+            assert!(frames.windows(2).all(|w| w[1][i] <= w[0][i]), "value {i} only shrinks");
+            assert!(frames.iter().all(|f| f[i] >= FOLDED[i]), "value {i} never under its place");
+            assert_eq!(frames[21][i], FOLDED[i], "value {i} is there at 352 ms");
+        }
+        // The orb springs: a little under its folded size before it rests.
+        assert!(frames.iter().any(|f| f[5] < FOLDED[5]));
+        assert_eq!(*frames.last().unwrap(), FOLDED);
+    }
+
+    #[test]
+    fn opening_again_while_it_folds_starts_where_it_stands() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let mut shape = Shape::new(OPEN, t0);
+        shape.aim(FOLDED, t0);
+        let (mid, _) = shape.frame(at(160));
+        shape.aim(OPEN, at(160));
+        let (next, moving) = shape.frame(at(176));
+        assert!(moving);
+        for i in 0..6 {
+            assert!((next[i] - mid[i]).abs() < 6.0, "value {i} jumps: {} → {}", mid[i], next[i]);
+        }
+    }
+
+    #[test]
+    fn a_taller_open_island_springs_and_a_shorter_one_curves() {
+        // The music bar coming up, a card going.
+        let mut taller = OPEN;
+        taller[1] = 212.0;
+        let frames = run(OPEN, taller);
+        assert!(frames.iter().any(|f| f[1] > 212.0));
+        let frames = run(taller, OPEN);
+        assert!(frames.iter().all(|f| f[1] >= 160.0));
+    }
+
+    #[test]
+    fn without_motion_effects_the_shape_is_there_at_once() {
+        let t0 = Instant::now();
+        let mut shape = Shape::new(FOLDED, t0);
+        shape.set(OPEN);
+        assert_eq!(shape.frame(t0), (OPEN, false));
     }
 
     /// The change in an island that stays open (or opens).
@@ -164,7 +397,7 @@ mod tests {
         // A card answered in the terminal, a notification that had its time.
         for (before, after) in [(Place::Permission, Place::Overview), (Place::Notice(0), Place::Overview)] {
             let m = folding(Some(before), after);
-            assert_eq!(m.exit, Some(Exit { rise: 0.0, ms: 100 }));
+            assert_eq!(m.exit, Some(Exit { rise: 0.0, ms: 200 }));
             assert_eq!(m.entrance, None);
         }
     }

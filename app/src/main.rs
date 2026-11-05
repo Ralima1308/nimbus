@@ -25,7 +25,7 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
@@ -76,6 +76,10 @@ thread_local! {
     static MIDDLE: RefCell<middle::Middle> = RefCell::new(middle::Middle::new());
     /// Draws the middle every 16 ms while it moves, and stops once it rests.
     static MOTION: Timer = Timer::default();
+    /// The island's size and corners and the orb as they open and fold.
+    static SHAPE: RefCell<motion::Shape> = RefCell::new(motion::Shape::new([0.0; 6], Instant::now()));
+    /// Draws the shape every 16 ms while it moves, and stops once it rests.
+    static SHAPE_FRAMES: Timer = Timer::default();
     /// The clock's cells of what stands in the middle and of what leaves it.
     static CELLS: [Rc<VecModel<ClockCell>>; 2] = [Rc::new(VecModel::default()), Rc::new(VecModel::default())];
     /// The island's window, for taking and giving back the keyboard.
@@ -101,8 +105,10 @@ thread_local! {
     static PLACE: RefCell<Option<motion::Place>> = const { RefCell::new(None) };
     /// The orb at the last apply, for its tick.
     static LAST_ORB: Cell<state::Orb> = const { Cell::new(state::Orb::Idle) };
-    /// The do-not-disturb picker of the open island is up.
-    static PICKING: Cell<bool> = const { Cell::new(false) };
+    /// Do not disturb's card on the open island (the picker, or how long
+    /// still), put up by the moon or away by Esc; None while it follows do
+    /// not disturb, up while that is on. None again whenever the island folds.
+    static DND_CARD: Cell<Option<bool>> = const { Cell::new(None) };
     /// Drops the picture of the card going once it has faded out.
     static GHOST: Timer = Timer::default();
 }
@@ -523,6 +529,41 @@ fn draw_middle(ui: &Island) {
     });
 }
 
+/// Where island.slint wants the island's size and corners and the orb.
+fn shape_targets(ui: &Island) -> [f32; 6] {
+    [ui.get_island_w_to(), ui.get_island_h_to(), ui.get_island_r_to(), ui.get_orb_x_to(), ui.get_orb_y_to(), ui.get_orb_w_to()]
+}
+
+/// A target changed: the shape heads there, at once without motion effects.
+fn follow_shape(ui: &Island) {
+    let to = shape_targets(ui);
+    SHAPE.with_borrow_mut(|s| if motion_effects() { s.aim(to, Instant::now()) } else { s.set(to) });
+    draw_shape(ui);
+}
+
+/// Draws the shape where it stands, every 16 ms until it rests.
+fn draw_shape(ui: &Island) {
+    let ([w, h, r, x, y, d], moving) = SHAPE.with_borrow_mut(|s| s.frame(Instant::now()));
+    ui.set_island_w(w);
+    ui.set_island_h(h);
+    ui.set_island_r(r);
+    ui.set_orb_x(x);
+    ui.set_orb_y(y);
+    ui.set_orb_w(d);
+    SHAPE_FRAMES.with(|t| {
+        if !moving {
+            t.stop();
+        } else if !t.running() {
+            let weak = ui.as_weak();
+            t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                if let Some(ui) = weak.upgrade() {
+                    draw_shape(&ui);
+                }
+            });
+        }
+    });
+}
+
 /// One layer of the middle for the island, its clock's cells put into `cells`
 /// row by row: a row that did not change keeps its items.
 fn middle_layer(layer: &middle::Layer, cells: &VecModel<ClockCell>) -> MiddleLayer {
@@ -565,7 +606,6 @@ fn orb_state(orb: state::Orb) -> OrbState {
 /// notification, do not disturb, else the overview.
 fn card_place() -> motion::Place {
     MODEL.with_borrow(|m| {
-        let dnd = matches!(m.folded(Instant::now()), state::Folded::Dnd(_));
         if m.note_open() {
             motion::Place::Note
         } else if let Some(card) = m.card() {
@@ -575,12 +615,32 @@ fn card_place() -> motion::Place {
             }
         } else if let Some(shown) = m.notice() {
             motion::Place::Notice(shown.more)
-        } else if dnd || PICKING.get() {
+        } else if dnd_card() {
             motion::Place::DoNotDisturb
         } else {
             motion::Place::Overview
         }
     })
+}
+
+/// Do not disturb's card is up on the open island, unless something before
+/// it in the card place covers it.
+fn dnd_card() -> bool {
+    DND_CARD.get().unwrap_or_else(|| MODEL.with_borrow(|m| matches!(m.folded(Instant::now()), state::Folded::Dnd(_))))
+}
+
+/// Esc on the open island: one step back to Nimbus' overview. The note
+/// closes, or do not disturb's card goes (do not disturb stays as it is);
+/// a card of Claude's or a notification stays.
+fn step_back(ui: &Island) {
+    match card_place() {
+        motion::Place::Note => toggle_note(ui),
+        motion::Place::DoNotDisturb => {
+            DND_CARD.set(Some(false));
+            apply(ui);
+        }
+        _ => {}
+    }
 }
 
 /// The card going: its picture, and where it stood in the island and how
@@ -624,8 +684,8 @@ fn card_picture(ui: &Island) -> Option<Ghost> {
 fn move_cards(ui: &Island) {
     let open = MODEL.with_borrow(|m| m.view() == state::View::Open);
     if !open {
-        // Folded or hidden: the picker closes.
-        PICKING.set(false);
+        // Folded or hidden: do not disturb's card follows do not disturb again.
+        DND_CARD.set(None);
     }
     let after = card_place();
     let before = PLACE.replace(open.then(|| after.clone()));
@@ -685,7 +745,7 @@ fn apply(ui: &Island) {
         ui.set_orb_tick_run(n as f32);
     }
     ui.set_dnd(matches!(folded, state::Folded::Dnd(_)));
-    ui.set_dnd_picking(PICKING.get());
+    ui.set_dnd_shown(dnd_card());
     if let state::Folded::Dnd(minutes) = &folded {
         ui.set_dnd_left(minutes.map(|m| format!("{m} min")).unwrap_or_default().into());
     }
@@ -964,7 +1024,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = island.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                PICKING.set(!PICKING.get());
+                DND_CARD.set(Some(!dnd_card()));
                 apply(&ui);
             }
         }
@@ -1012,7 +1072,17 @@ fn main() -> Result<(), slint::PlatformError> {
     island.on_previous(|| music::control(music::Action::Previous));
     island.on_play_pause(|| music::control(music::Action::PlayPause));
     island.on_next(|| music::control(music::Action::Next));
+    island.on_shape_moved({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                follow_shape(&ui);
+            }
+        }
+    });
     apply(&island);
+    SHAPE.with_borrow_mut(|s| s.set(shape_targets(&island)));
+    draw_shape(&island);
     island.show()?;
 
     // Top centre of the primary screen.
@@ -1047,13 +1117,14 @@ fn main() -> Result<(), slint::PlatformError> {
         log::line(format!("island: its style could not wait for the window: {err}"));
     }
 
-    // The pointer is read 30 times a second: a click-through window hears
+    // The pointer is read 60 times a second: a click-through window hears
     // nothing of it. Over the island the window takes the mouse and opens.
     let poll = Timer::default();
     if !args.iter().any(|a| a == "--no-poll") {
         let weak = island.as_weak();
         let over = Rc::new(Cell::new(false));
-        poll.start(TimerMode::Repeated, Duration::from_millis(30), move || {
+        let esc_held = Cell::new(false);
+        poll.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut p = POINT { x: 0, y: 0 };
             if unsafe { GetCursorPos(&mut p) } == 0 {
@@ -1064,12 +1135,19 @@ fn main() -> Result<(), slint::PlatformError> {
             let (x, y) = ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale);
             let (w, h) = if ui.get_open() { (640.0, ui.get_open_h()) } else { (288.0, 32.0) };
             let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
+            let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
+            let ours = unsafe { GetForegroundWindow() } as isize == HWND.get();
+            // Esc steps back (step_back), once a press: over the open island,
+            // or in the note while it has the keyboard. Read here, as the
+            // island has the keyboard only for the note.
+            let esc = pressed(VK_ESCAPE);
+            if !esc_held.replace(esc) && esc && ((inside && ui.get_open()) || (NOTE_KEYS.get() && ours)) {
+                step_back(&ui);
+            }
             // The open note closes on a click beside the island, or once
             // another window has taken the keyboard from it (Alt+Tab).
             if NOTE_KEYS.get() {
-                let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
                 let clicked_beside = !inside && (pressed(VK_LBUTTON) || pressed(VK_RBUTTON));
-                let ours = unsafe { GetForegroundWindow() } as isize == HWND.get();
                 if ours {
                     NOTE_HAD_FOCUS.set(true);
                 }

@@ -20,6 +20,7 @@ Each file taken over says so in its first line.
 | `app/identity/package/AppxManifest.xml`, `app/nimbus.exe.manifest` | `src-tauri/identity/package/AppxManifest.xml`, `src-tauri/coucou.exe.manifest` | Nimbus's names and publisher (CN=Nimbus), its own logo; the exe manifest has no Common Controls, a Windows 10 compatibility entry instead |
 | `app/src/notifications.rs` | `src-tauri/src/notifications.rs`, `src/core/notifications.ts` (appRows) | one thread taking commands (listen, ask, a new notification) instead of a generation counter; a callback instead of Tauri's events; the logos decoded into pixels with `image` (96 px) instead of data URLs; no colour wash |
 | `app/src/music.rs` | `src-tauri/src/spotify.rs` | the title, the artist, the cover and three buttons only (no position, shuffle, repeat or "open"); always on; a callback instead of Tauri's events; the cover decoded with `image` |
+| `app/src/motion.rs` (`Tracked`, `Shape`, `bezier`) | `src/core/anim.ts` (`Spring`, `Tracked`, `cubicBezier`, `closeCurve`), `src/island/island.ts` (`animateGeometry`) | in Rust; six values at once; growing and shrinking told apart per value instead of by the island's mode; the orb's spring as Mochi's |
 
 ## Inter
 

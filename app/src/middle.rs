@@ -9,6 +9,7 @@
 
 use std::time::Instant;
 
+use crate::motion::bezier;
 use crate::state::Orb;
 
 // The slide, refined after Apple's guidelines (board "Nimbus · Bewegung,
@@ -98,28 +99,6 @@ pub fn turn_order(from: &str, to: &str) -> Option<Vec<usize>> {
         order.push(i);
     }
     Some(order)
-}
-
-/// CSS's cubic-bezier(x1, y1, x2, y2) at `t`, 0 to 1. The curve's x grows
-/// with its parameter, so halving finds the point.
-fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..30 {
-        let mid = (lo + hi) / 2.0;
-        if at(x1, x2, mid) < t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    at(y1, y2, (lo + hi) / 2.0)
 }
 
 /// The leaving content `ms` into the slide: how far it has moved (px, right

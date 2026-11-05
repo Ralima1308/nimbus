@@ -30,14 +30,16 @@ component Orb inherits Rectangle {
     property <float> amber-on: root.state == OrbState.waiting ? 1 : 0;
     property <float> red-on: root.state == OrbState.error ? 1 : 0;
     property <float> green-on: root.state == OrbState.finished ? 1 : 0;
+    property <float> white-on: root.state == OrbState.idle ? 1 : 0;
     animate arc-on { duration: 200ms; }
-    animate amber-on, red-on, green-on { duration: 250ms; }
+    animate amber-on, red-on, green-on, white-on { duration: 250ms; }
     // The ring's colour, mixed by how much of each ring shows: it morphs from
     // one state's colour to the next, and keeps it while the ring fades out.
-    property <float> on-sum: max(root.arc-on + root.amber-on + root.red-on + root.green-on, 0.001);
+    property <float> on-sum: max(root.arc-on + root.amber-on + root.red-on + root.green-on + root.white-on, 0.001);
     property <color> ring-color: #3b9eff.mix(#f5a524, root.arc-on / max(root.arc-on + root.amber-on, 0.001))
         .mix(#ff5a52, (root.arc-on + root.amber-on) / max(root.arc-on + root.amber-on + root.red-on, 0.001))
-        .mix(#2fbf71, (root.on-sum - root.green-on) / root.on-sum);
+        .mix(#2fbf71, (root.arc-on + root.amber-on + root.red-on) / max(root.on-sum - root.white-on, 0.001))
+        .mix(#f5f6f8, (root.on-sum - root.white-on) / root.on-sum);
     // The tick: 1.0 → 1.04 → 1.0 while `tick-run` catches up with `ticks`, a
     // short impulse (the refined board, 4).
     property <float> swell: 1 + 0.04 * sin(max(0, 1 - (root.ticks - root.tick-run)) * 180deg);
@@ -139,6 +141,16 @@ component Orb inherits Rectangle {
         border-width: root.width / 16;
         border-color: root.ring-color;
         opacity: root.green-on;
+    }
+
+    // Nothing going on: a white ring (the owner, 2026-11-05), standing still.
+    if root.state == OrbState.idle || root.white-on > 0 : Rectangle {
+        width: root.width * 0.86 * root.swell;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: root.width / 16;
+        border-color: root.ring-color;
+        opacity: root.white-on;
     }
 }
 
@@ -249,7 +261,7 @@ component MiddleLine inherits Rectangle {
         : root.layer.state == OrbState.waiting ? #fbc06a
         : root.layer.state == OrbState.finished ? #86efac
         : root.layer.state == OrbState.error ? #ff8a84
-        : #9398a1;
+        : #f5f6f8;
     x: root.layer.dx;
     opacity: root.layer.opacity;
 
@@ -472,11 +484,13 @@ export component Island inherits Window {
     callback next();
 
     // Do not disturb: on, the minutes left ("24 min", empty without an end),
-    // and the picker of the open island, closed whenever the island folds
-    // (main.rs keeps it, so a card's motion can start before it changes).
+    // and whether the open island shows its card: the picker, or how long
+    // still. main.rs keeps it (the moon puts it up, Esc away, and it follows
+    // do not disturb again whenever the island folds), so a card's motion can
+    // start before it changes.
     in property <bool> dnd;
     in property <string> dnd-left;
-    in property <bool> dnd-picking;
+    in property <bool> dnd-shown;
     callback dnd-for(int);
     callback dnd-off();
     callback dnd-pick();
@@ -536,7 +550,7 @@ export component Island inherits Window {
     // Open with nothing to show ("Alles ruhig"): the island is only as tall as
     // that needs, 112 instead of 160 px (the refined board, 6: Apple's
     // expanded island grows with its content).
-    property <bool> calm: root.card == CardKind.none && !root.dnd && !root.dnd-picking && !root.note-open && root.ov-who == "";
+    property <bool> calm: root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-who == "";
     property <length> calm-cut: root.calm ? 48px : 0;
     // Windows' "Animationseffekte" off (main.rs reads it): nothing moves, the
     // open content only fades (the refined board, 8).
@@ -545,27 +559,40 @@ export component Island inherits Window {
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
     out property <length> open-h: 160px + root.ask-extra + (root.music ? 52px : 0) - root.calm-cut;
 
-    // Opening and folding follow springs (the refined board, 1): opening
-    // 350 ms with bounce 0.12, folding 280 ms without, as curves fitted to them
-    // over their whole run. An animation that is interrupted starts again from
-    // where it stands. The corners and the orb keep the same timing.
-    property <length> island-w: root.open ? 640px : 288px;
-    property <length> island-h: root.open ? root.open-h : 32px;
-    animate island-w, island-h {
-        duration: root.reduce-motion ? 0ms : root.open ? 480ms : 400ms;
-        easing: root.open ? cubic-bezier(0.36, 0.75, 0.12, 1.06) : cubic-bezier(0.34, 0.74, 0.16, 1.0);
-    }
-    // The open content fades in a moment after the island starts to grow, and
-    // no longer slides: the island's own growth is the movement (the refined
-    // board, 1). Folding, it fades out first, quickly. Each part also has its own `kept`,
+    // Opening and folding as Coucou's island: the island's size and corners
+    // and the orb head for these, and main.rs moves them there frame by frame
+    // (motion::Shape): what grows follows Coucou's spring, what shrinks its
+    // 340 ms curve, and the orb springs either way. Slint has no springs.
+    out property <length> island-w-to: root.open ? 640px : 288px;
+    out property <length> island-h-to: root.open ? root.open-h : 32px;
+    out property <length> island-r-to: root.open ? 22px : 14px;
+    // Open, centred on the card, also on a taller question card; on the short
+    // "Alles ruhig" card a size smaller, same centre.
+    out property <length> orb-x-to: !root.open ? 21px : root.calm ? 43px : 34px;
+    out property <length> orb-y-to: !root.open ? 5px : root.calm ? 51px : 66px + root.ask-extra / 2;
+    out property <length> orb-w-to: !root.open ? 22px : root.calm ? 40px : 58px;
+    in-out property <length> island-w: 288px;
+    in-out property <length> island-h: 32px;
+    in-out property <length> island-r: 14px;
+    in-out property <length> orb-x: 21px;
+    in-out property <length> orb-y: 5px;
+    in-out property <length> orb-w: 22px;
+    callback shape-moved();
+    changed island-w-to => { root.shape-moved(); }
+    changed island-h-to => { root.shape-moved(); }
+    changed island-r-to => { root.shape-moved(); }
+    changed orb-x-to => { root.shape-moved(); }
+    changed orb-y-to => { root.shape-moved(); }
+    changed orb-w-to => { root.shape-moved(); }
+    // The open content fades in and out with the island, as Coucou's
+    // (#content, 200 ms). Each part also has its own `kept`,
     // so one that comes up while the island folds (the overview in place of a
     // notification's card that has had its time) stays hidden instead of
     // showing and fading out.
     property <float> content-shown: root.open ? 1 : 0;
     animate content-shown {
-        duration: root.open ? 150ms : 80ms;
-        delay: root.open && !root.reduce-motion ? 60ms : 0ms;
-        easing: ease-out;
+        duration: 200ms;
+        easing: ease-in-out;
     }
     property <length> content-dy: 0;
 
@@ -593,12 +620,8 @@ export component Island inherits Window {
         // does (the refined board, 7); its top runs off the screen's edge.
         border-width: 1px;
         border-color: #ffffff1c;
-        border-bottom-left-radius: root.open ? 22px : 14px;
-        border-bottom-right-radius: self.border-bottom-left-radius;
-        animate border-bottom-left-radius {
-            duration: root.reduce-motion ? 0ms : root.open ? 480ms : 400ms;
-            easing: root.open ? cubic-bezier(0.36, 0.75, 0.12, 1.06) : cubic-bezier(0.34, 0.74, 0.16, 1.0);
-        }
+        border-bottom-left-radius: root.island-r;
+        border-bottom-right-radius: root.island-r;
         clip: true;
 
         // Folded: do not disturb's moon, else what the session the orb shows
@@ -612,8 +635,13 @@ export component Island inherits Window {
             height: 32px;
             clip: true;
             opacity: root.open ? 0 : 1;
-            // Folding, it comes back near the end of the shrink.
-            animate opacity { duration: 150ms; delay: root.open ? 0ms : 200ms; }
+            // As Coucou's clock and song title: opening, it fades out in
+            // 225 ms; folding, it comes back after 250 ms, over 325 ms.
+            animate opacity {
+                duration: root.open ? 225ms : 325ms;
+                delay: root.open ? 0ms : 250ms;
+                easing: ease-out;
+            }
             if root.mid-leaving : MiddleLine {
                 width: parent.width;
                 height: parent.height;
@@ -745,7 +773,7 @@ export component Island inherits Window {
 
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
-        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && !root.note-open && root.ov-other != "" : HorizontalLayout {
+        if root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px + root.content-dy;
             // Clear of the buttons at the top right.
@@ -775,7 +803,8 @@ export component Island inherits Window {
             }
         }
         // Open, the buttons at the top right: the note and do not disturb (board
-        // "Nimbus · Notiz und Nicht stören"). White while its view is up.
+        // "Nimbus · Notiz und Nicht stören"). White while its view is up, the
+        // moon also while do not disturb is on.
         if root.card == CardKind.none || root.note-open : HeaderButton {
             x: parent.width - 18px - 26px - 6px - 26px;
             y: 9px + root.content-dy;
@@ -802,7 +831,7 @@ export component Island inherits Window {
         if root.card == CardKind.none || root.note-open : HeaderButton {
             x: parent.width - 18px - 26px;
             y: 9px + root.content-dy;
-            on: !root.note-open && (root.dnd || root.dnd-picking);
+            on: !root.note-open && (root.dnd || root.dnd-shown);
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: 100ms; easing: ease-out; }
             opacity: min(self.kept, root.content-shown);
@@ -827,7 +856,7 @@ export component Island inherits Window {
         }
 
         // Do not disturb: how long, or how long still.
-        if root.card == CardKind.none && !root.note-open && (root.dnd || root.dnd-picking) : Rectangle {
+        if root.card == CardKind.none && !root.note-open && root.dnd-shown : Rectangle {
             x: 12px;
             y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
             width: 616px;
@@ -904,7 +933,8 @@ export component Island inherits Window {
             }
         }
 
-        // The note, open: one free text with the keyboard (Esc closes it).
+        // The note, open: one free text with the keyboard (Esc closes it, read
+        // with the pointer in main.rs).
         if root.note-open : Rectangle {
             x: 12px;
             y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
@@ -917,18 +947,11 @@ export component Island inherits Window {
             // while the island folds.
             opacity: root.content-shown * root.card-in;
 
-            FocusScope {
+            Rectangle {
                 x: 18px;
                 y: 14px;
                 width: parent.width - 36px;
                 height: parent.height - 28px;
-                capture-key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        root.note-toggle();
-                        return accept;
-                    }
-                    reject
-                }
                 if root.note-text == "" : Text {
                     x: 0;
                     y: 0;
@@ -954,7 +977,7 @@ export component Island inherits Window {
             }
         }
 
-        if root.card == CardKind.none && !root.dnd && !root.dnd-picking && !root.note-open : Rectangle {
+        if root.card == CardKind.none && !root.dnd-shown && !root.note-open : Rectangle {
             x: 12px;
             y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
             width: 616px;
@@ -1274,27 +1297,21 @@ export component Island inherits Window {
         }
 
         Orb {
-            // Open, centred on the card, also on a taller question card; on
-            // the short "Alles ruhig" card a size smaller, same centre.
-            x: !root.open ? 21px : root.calm ? 43px : 34px;
-            y: !root.open ? 5px : root.calm ? 51px : 66px + root.ask-extra / 2;
-            width: !root.open ? 22px : root.calm ? 40px : 58px;
+            x: root.orb-x;
+            y: root.orb-y;
+            width: root.orb-w;
             still: root.reduce-motion;
             height: self.width;
             state: root.state;
             ticks: root.orb-ticks;
             tick-run: root.orb-tick-run;
             visible: !root.picturing;
-            // Do not disturb: pale when folded; open, its card shows the moon
+            // Do not disturb: pale while on; open, its card shows the moon
             // instead. A notification's card has the app's logo in its place.
             opacity: root.open && (root.note-open || root.card == CardKind.notice) ? 0
-                : !root.dnd && !(root.open && root.dnd-picking && root.card == CardKind.none) ? 1
-                : root.open && root.card == CardKind.none ? 0 : 0.45;
+                : root.open && root.dnd-shown && root.card == CardKind.none ? 0
+                : root.dnd ? 0.45 : 1;
             animate opacity { duration: 220ms; }
-            animate x, y, width {
-                duration: root.reduce-motion ? 0ms : root.open ? 480ms : 400ms;
-                easing: root.open ? cubic-bezier(0.36, 0.75, 0.12, 1.06) : cubic-bezier(0.34, 0.74, 0.16, 1.0);
-            }
         }
     }
 }
