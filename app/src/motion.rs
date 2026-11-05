@@ -5,6 +5,25 @@
 
 use crate::state::Orb;
 
+/// A spring as Apple describes it (WWDC23 "Animate with springs"): how far it
+/// has come `ms` into its run, for a perceptual `duration` and a `bounce`
+/// from 0 (no overshoot) to 1; 0 at the start, 1 at rest, a little past 1
+/// while it overshoots. Board "Nimbus · Bewegung, verfeinert".
+pub fn spring(ms: f32, duration: f32, bounce: f32) -> f32 {
+    if ms <= 0.0 {
+        return 0.0;
+    }
+    let damping = 1.0 - bounce.clamp(0.0, 0.99);
+    let w0 = std::f32::consts::TAU / duration;
+    let t = ms;
+    if damping < 1.0 {
+        let wd = w0 * (1.0 - damping * damping).sqrt();
+        1.0 - (-damping * w0 * t).exp() * ((wd * t).cos() + damping * w0 / wd * (wd * t).sin())
+    } else {
+        1.0 - (-w0 * t).exp() * (1.0 + w0 * t)
+    }
+}
+
 /// A change into waiting, error or finished ticks the ring once
 /// (1.0 → 1.08 → 1.0, island.slint's `Orb`).
 pub fn ticks(from: Orb, to: Orb) -> bool {
@@ -67,8 +86,8 @@ const LEAVE: Exit = Exit { rise: 0.0, ms: 150 };
 /// A card going as the island folds: it fades out with the rest of the open
 /// content (island.slint's `content-shown`, 100 ms).
 const FOLD: Exit = Exit { rise: 0.0, ms: 100 };
-/// A card coming up: 8 px down from above.
-const ENTER: Entrance = Entrance { from: -8.0, ms: 220 };
+/// A card coming up: 4 px down from above (the refined board).
+const ENTER: Entrance = Entrance { from: -4.0, ms: 220 };
 /// A card taking the place of one of its kind: the old rises 10 px, the new
 /// comes up from 8 px below.
 const MAKE_ROOM: Exit = Exit { rise: 10.0, ms: 180 };
@@ -94,6 +113,16 @@ pub fn cards(before: Option<&Place>, after: &Place, open: bool) -> Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spring_starts_at_rest_overshoots_a_little_and_settles() {
+        assert_eq!(spring(0.0, 400.0, 0.1), 0.0);
+        let peak = (1..200).map(|i| spring(i as f32 * 5.0, 400.0, 0.1)).fold(0.0_f32, f32::max);
+        assert!(peak > 1.0 && peak < 1.01, "bounce 0.1 barely shows: {peak}");
+        assert!((spring(1000.0, 400.0, 0.1) - 1.0).abs() < 0.002);
+        // Without bounce it never passes its place.
+        assert!((1..200).all(|i| spring(i as f32 * 5.0, 280.0, 0.0) <= 1.0));
+    }
 
     /// The change in an island that stays open (or opens).
     fn motion(before: Option<Place>, after: Place) -> Motion {
@@ -153,7 +182,7 @@ mod tests {
     fn a_card_going_back_to_the_overview_fades_out_and_the_overview_comes_down() {
         let m = motion(Some(Place::Question(0)), Place::Overview);
         assert_eq!(m.exit, Some(Exit { rise: 0.0, ms: 150 }));
-        assert_eq!(m.entrance, Some(Entrance { from: -8.0, ms: 220 }));
+        assert_eq!(m.entrance, Some(Entrance { from: -4.0, ms: 220 }));
     }
 
     #[test]
@@ -161,7 +190,7 @@ mod tests {
         for card in [Place::Permission, Place::Notice(0), Place::Note, Place::DoNotDisturb] {
             let m = motion(Some(Place::Overview), card);
             assert_eq!(m.exit, Some(Exit { rise: 0.0, ms: 150 }));
-            assert_eq!(m.entrance, Some(Entrance { from: -8.0, ms: 220 }));
+            assert_eq!(m.entrance, Some(Entrance { from: -4.0, ms: 220 }));
         }
     }
 
@@ -185,7 +214,7 @@ mod tests {
     fn claudes_card_over_a_notification_is_not_the_same_place() {
         let m = motion(Some(Place::Notice(2)), Place::Permission);
         assert_eq!(m.exit, Some(Exit { rise: 0.0, ms: 150 }));
-        assert_eq!(m.entrance, Some(Entrance { from: -8.0, ms: 220 }));
+        assert_eq!(m.entrance, Some(Entrance { from: -4.0, ms: 220 }));
     }
 
     #[test]

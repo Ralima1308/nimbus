@@ -11,16 +11,17 @@ use std::time::Instant;
 
 use crate::state::Orb;
 
-// The slide (songtitle.ts), in ms: the old content has stepped back 6 px at
-// 137, slid off and faded by 325 and is gone at 412; the new one waits 338
-// for it and comes in from the other side in 525, springing 4 px past its
-// place at 62% of that.
-const OUT: f32 = 412.0;
-const STEPPED_BACK: f32 = 137.0;
-const FADED: f32 = 325.0;
-const IN: f32 = 525.0;
-const IN_DELAY: f32 = 338.0;
-const SPRUNG: f32 = 0.62;
+// The slide, refined after Apple's guidelines (board "Nimbus · Bewegung,
+// verfeinert", the owner's pick 2026-11-05), in ms: the old content goes
+// 12 px to the left and fades in 200; the new one starts 120 after the change
+// and comes in from 24 px on a spring (400 ms, bounce 0.1), at rest by 640.
+const OUT: f32 = 200.0;
+const OUT_DX: f32 = 12.0;
+const IN: f32 = 640.0;
+const IN_DELAY: f32 = 120.0;
+const IN_DX: f32 = 24.0;
+const IN_SPRING: f32 = 400.0;
+const IN_BOUNCE: f32 = 0.1;
 /// The session's line, a step on: a crossfade, in ms.
 const FADE: f32 = 120.0;
 // The roll (clock.ts): a digit turns over in 560 ms, each one to its left
@@ -124,31 +125,22 @@ fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 /// The leaving content `ms` into the slide: how far it has moved (px, right
 /// is +) and its opacity, going right to left.
 fn slide_out(ms: f32) -> (f32, f32) {
-    if ms < STEPPED_BACK {
-        let p = bezier([0.2, 0.7, 0.3, 1.0], ms / STEPPED_BACK);
-        (6.0 * p, 1.0)
-    } else if ms < FADED {
-        let p = bezier([0.5, 0.0, 0.8, 0.4], (ms - STEPPED_BACK) / (FADED - STEPPED_BACK));
-        (6.0 - 32.0 * p, 1.0 - p)
-    } else {
-        let p = ((ms - FADED) / (OUT - FADED)).min(1.0);
-        (-26.0 - 10.0 * p, 0.0)
-    }
+    let p = bezier([0.4, 0.0, 1.0, 1.0], (ms / OUT).clamp(0.0, 1.0));
+    (-OUT_DX * p, 1.0 - p)
 }
 
-/// The coming content `ms` into the slide, as `slide_out`: it waits for the
-/// old one to be gone, then comes in from the right.
+/// The coming content `ms` into the slide, as `slide_out`: it starts a moment
+/// after the change and comes in from the right on a spring.
 fn slide_in(ms: f32) -> (f32, f32) {
-    let t = (ms - IN_DELAY) / IN;
+    let t = ms - IN_DELAY;
     if t <= 0.0 {
-        (36.0, 0.0)
-    } else if t < SPRUNG {
-        let p = bezier([0.15, 0.75, 0.3, 1.0], t / SPRUNG);
-        (36.0 - 40.0 * p, p)
-    } else {
-        let p = bezier([0.4, 0.0, 0.4, 1.0], ((t - SPRUNG) / (1.0 - SPRUNG)).min(1.0));
-        (-4.0 + 4.0 * p, 1.0)
+        return (IN_DX, 0.0);
     }
+    if t >= IN {
+        return (0.0, 1.0);
+    }
+    let p = crate::motion::spring(t, IN_SPRING, IN_BOUNCE);
+    (IN_DX * (1.0 - p), p.min(1.0))
 }
 
 /// The coming line's opacity `ms` into the crossfade.
@@ -532,24 +524,21 @@ mod tests {
     }
 
     #[test]
-    fn the_old_content_steps_back_then_slides_off() {
+    fn the_old_content_slides_off_and_fades() {
         assert_eq!(slide_out(0.0), (0.0, 1.0));
-        let (dx, opacity) = slide_out(137.0);
-        assert!(close(dx, 6.0) && opacity == 1.0);
-        let (dx, opacity) = slide_out(325.0);
-        assert!(close(dx, -26.0) && opacity == 0.0);
-        let (dx, opacity) = slide_out(412.0);
-        assert!(close(dx, -36.0) && opacity == 0.0);
+        let (dx, opacity) = slide_out(100.0);
+        assert!(dx < 0.0 && dx > -12.0 && opacity > 0.0 && opacity < 1.0);
+        let (dx, opacity) = slide_out(200.0);
+        assert!(close(dx, -12.0) && close(opacity, 0.0));
     }
 
     #[test]
-    fn the_new_content_waits_then_springs_past_its_place() {
-        assert_eq!(slide_in(0.0), (36.0, 0.0));
-        assert_eq!(slide_in(338.0), (36.0, 0.0));
-        let (dx, opacity) = slide_in(338.0 + 0.62 * 525.0);
-        assert!(close(dx, -4.0) && close(opacity, 1.0));
-        let (dx, opacity) = slide_in(863.0);
-        assert!(close(dx, 0.0) && opacity == 1.0);
+    fn the_new_content_waits_a_moment_then_springs_in() {
+        assert_eq!(slide_in(0.0), (24.0, 0.0));
+        assert_eq!(slide_in(120.0), (24.0, 0.0));
+        let (dx, opacity) = slide_in(320.0);
+        assert!(dx > 0.0 && dx < 12.0 && opacity > 0.5);
+        assert_eq!(slide_in(760.0), (0.0, 1.0));
     }
 
     #[test]
@@ -600,13 +589,13 @@ mod tests {
         let start = Instant::now();
         let mut m = folded(clock("09:05"), start);
         m.show(session("Edit · a.rs"), true, start);
-        let frame = m.frame(after(start, 137));
+        let frame = m.frame(after(start, 100));
         assert!(frame.moving && frame.sliding);
         let gone = frame.leaving.unwrap();
         assert_eq!(gone.content, clock("09:05"));
         assert_eq!(gone.cells.len(), 5);
-        assert!(close(gone.dx, 6.0));
-        assert_eq!((frame.now.dx, frame.now.opacity), (36.0, 0.0));
+        assert!(gone.dx < 0.0);
+        assert_eq!((frame.now.dx, frame.now.opacity), (24.0, 0.0));
         // The old one is gone before the new one is in.
         assert!(m.frame(after(start, 420)).leaving.is_none());
         let frame = m.frame(after(start, 863));
@@ -620,9 +609,9 @@ mod tests {
         let mut m = folded(Content::Song("B · Y".into()), start);
         m.back = true;
         m.show(Content::Song("A · X".into()), true, start);
-        let frame = m.frame(after(start, 137));
-        assert!(close(frame.leaving.unwrap().dx, -6.0));
-        assert!(close(m.frame(after(start, 338)).now.dx, -36.0));
+        let frame = m.frame(after(start, 100));
+        assert!(frame.leaving.unwrap().dx > 0.0);
+        assert!(close(frame.now.dx, -24.0));
     }
 
     #[test]
@@ -662,8 +651,8 @@ mod tests {
         // Another kind before the clock shows: the song goes on leaving.
         let mut m = folded(Content::Song("A · X".into()), start);
         m.show(clock("09:05"), true, start);
-        m.show(session("Edit · a.rs"), true, after(start, 200));
-        let frame = m.frame(after(start, 200));
+        m.show(session("Edit · a.rs"), true, after(start, 80));
+        let frame = m.frame(after(start, 80));
         assert_eq!(frame.leaving.unwrap().content, Content::Song("A · X".into()));
         assert_eq!(frame.now.content, session("Edit · a.rs"));
         assert!(!m.frame(after(start, 863)).moving);
@@ -681,7 +670,7 @@ mod tests {
         let gone = frame.leaving.unwrap();
         assert_eq!(gone.content, clock("09:05"));
         assert!(close(gone.dx, stood));
-        assert_eq!((frame.now.dx, frame.now.opacity), (36.0, 0.0));
+        assert_eq!((frame.now.dx, frame.now.opacity), (24.0, 0.0));
         assert!(!m.frame(after(start, 500 + 863)).moving);
     }
 

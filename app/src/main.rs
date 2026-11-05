@@ -492,7 +492,9 @@ fn show_middle(ui: &Island) {
         state::Folded::Song(song) => middle::Content::Song(song),
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
     };
-    MIDDLE.with_borrow_mut(|m| m.show(content, shown, now));
+    // Without motion effects a change there is at once, as off screen.
+    let moves = shown && motion_effects();
+    MIDDLE.with_borrow_mut(|m| m.show(content, moves, now));
     draw_middle(ui);
 }
 
@@ -627,6 +629,9 @@ fn move_cards(ui: &Island) {
     }
     let after = card_place();
     let before = PLACE.replace(open.then(|| after.clone()));
+    if !motion_effects() {
+        return;
+    }
     let motion = motion::cards(before.as_ref(), &after, open);
     if let Some(exit) = motion.exit {
         if let Some(ghost) = card_picture(ui) {
@@ -657,13 +662,24 @@ fn move_cards(ui: &Island) {
     }
 }
 
+/// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
+/// off, nothing on the island moves (board "Nimbus · Bewegung, verfeinert", 8).
+/// Read at every apply, so a change there counts from the next one.
+fn motion_effects() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut on: i32 = 1;
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
+    read == 0 || on != 0
+}
+
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
+    ui.set_reduce_motion(!motion_effects());
     move_cards(ui);
     sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
-    if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() {
+    if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() && motion_effects() {
         let n = ui.get_orb_ticks() + 1;
         ui.set_orb_ticks(n);
         ui.set_orb_tick_run(n as f32);
