@@ -107,10 +107,18 @@ thread_local! {
     static LAST_ORB: Cell<state::Orb> = const { Cell::new(state::Orb::Idle) };
     /// Do not disturb's card on the open island (the picker, or how long
     /// still), put up by the moon or away by Esc; None while it follows do
-    /// not disturb, up while that is on. None again whenever the island folds.
+    /// not disturb, up while that is on. None again each time the island
+    /// opens: while it folds, the open content fades out as it stood.
     static DND_CARD: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The open island has been taller than "Alles ruhig" since it opened, so
+    /// it stays so until it opens again: shrinking, it would leave the pointer
+    /// below it and fold. Like DND_CARD, set anew each time the island opens.
+    static TALL: Cell<bool> = const { Cell::new(false) };
     /// Drops the picture of the card going once it has faded out.
     static GHOST: Timer = Timer::default();
+    /// The island holds Esc (hotkeys.rs): it steps back alone, and the poll
+    /// leaves Esc to it.
+    static ESC_HELD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -476,7 +484,7 @@ fn show_settings(island: &Island) {
 fn tick_clock(ui: &Island) {
     let (time, next) = clock::now(CLOCK24.get());
     TIME.set(time);
-    show_middle(ui);
+    show_middle(ui, motion_effects());
     let weak = ui.as_weak();
     CLOCK.with(|t| {
         t.start(TimerMode::SingleShot, next, move || {
@@ -488,8 +496,9 @@ fn tick_clock(ui: &Island) {
 }
 
 /// The folded island's middle as the model and the clock have it: a change
-/// there on screen starts its motion (middle.rs).
-fn show_middle(ui: &Island) {
+/// there on screen starts its motion (middle.rs) while Windows' motion
+/// `effects` are on.
+fn show_middle(ui: &Island, effects: bool) {
     let now = Instant::now();
     let (folded, shown) = MODEL.with_borrow(|m| (m.folded(now), m.view() == state::View::Compact));
     let content = match folded {
@@ -499,7 +508,7 @@ fn show_middle(ui: &Island) {
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
     };
     // Without motion effects a change there is at once, as off screen.
-    let moves = shown && motion_effects();
+    let moves = shown && effects;
     MIDDLE.with_borrow_mut(|m| m.show(content, moves, now));
     draw_middle(ui);
 }
@@ -534,11 +543,23 @@ fn shape_targets(ui: &Island) -> [f32; 6] {
     [ui.get_island_w_to(), ui.get_island_h_to(), ui.get_island_r_to(), ui.get_orb_x_to(), ui.get_orb_y_to(), ui.get_orb_w_to()]
 }
 
-/// A target changed: the shape heads there, at once without motion effects.
+/// A target changed: the shape heads there, at once without motion effects
+/// (as the last apply read them). Each target has its own `changed`, so after
+/// the first call of one change the others find nothing new to draw.
 fn follow_shape(ui: &Island) {
     let to = shape_targets(ui);
-    SHAPE.with_borrow_mut(|s| if motion_effects() { s.aim(to, Instant::now()) } else { s.set(to) });
-    draw_shape(ui);
+    let still = ui.get_reduce_motion();
+    let moved = SHAPE.with_borrow_mut(|s| {
+        if still {
+            s.set(to);
+            true
+        } else {
+            s.aim(to, Instant::now())
+        }
+    });
+    if moved {
+        draw_shape(ui);
+    }
 }
 
 /// Draws the shape where it stands, every 16 ms until it rests.
@@ -626,7 +647,7 @@ fn card_place() -> motion::Place {
 /// Do not disturb's card is up on the open island, unless something before
 /// it in the card place covers it.
 fn dnd_card() -> bool {
-    DND_CARD.get().unwrap_or_else(|| MODEL.with_borrow(|m| matches!(m.folded(Instant::now()), state::Folded::Dnd(_))))
+    DND_CARD.get().unwrap_or_else(|| MODEL.with_borrow(|m| m.dnd() != state::Dnd::Off))
 }
 
 /// Esc on the open island: one step back to Nimbus' overview. The note
@@ -681,15 +702,18 @@ fn card_picture(ui: &Island) -> Option<Ghost> {
 /// Plays how the card place changes (motion.rs): the card going leaves a
 /// picture of itself that fades out, the one coming up slides in. Runs before
 /// the island shows anything of the model, so the picture is the card going.
-fn move_cards(ui: &Island) {
+fn move_cards(ui: &Island, effects: bool) {
     let open = MODEL.with_borrow(|m| m.view() == state::View::Open);
-    if !open {
-        // Folded or hidden: do not disturb's card follows do not disturb again.
+    if open && PLACE.with_borrow(|p| p.is_none()) {
+        // Opening: do not disturb's card follows do not disturb again, and
+        // the island is as tall as what it shows. Not on folding, so the open
+        // content fades out as it stood.
         DND_CARD.set(None);
+        TALL.set(false);
     }
     let after = card_place();
     let before = PLACE.replace(open.then(|| after.clone()));
-    if !motion_effects() {
+    if !effects {
         return;
     }
     let motion = motion::cards(before.as_ref(), &after, open);
@@ -724,7 +748,8 @@ fn move_cards(ui: &Island) {
 
 /// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
 /// off, nothing on the island moves (board "Nimbus · Bewegung, verfeinert", 8).
-/// Read at every apply, so a change there counts from the next one.
+/// Read once at every apply (and by the clock each minute), so a change there
+/// counts from the next one; the shape reads it back from `reduce-motion`.
 fn motion_effects() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
     let mut on: i32 = 1;
@@ -734,12 +759,13 @@ fn motion_effects() -> bool {
 
 /// Shows the model on the island and arms the timer for its next deadline.
 fn apply(ui: &Island) {
-    ui.set_reduce_motion(!motion_effects());
-    move_cards(ui);
+    let effects = motion_effects();
+    ui.set_reduce_motion(!effects);
+    move_cards(ui, effects);
     sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
-    if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() && motion_effects() {
+    if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() && effects {
         let n = ui.get_orb_ticks() + 1;
         ui.set_orb_ticks(n);
         ui.set_orb_tick_run(n as f32);
@@ -749,7 +775,7 @@ fn apply(ui: &Island) {
     if let state::Folded::Dnd(minutes) = &folded {
         ui.set_dnd_left(minutes.map(|m| format!("{m} min")).unwrap_or_default().into());
     }
-    show_middle(ui);
+    show_middle(ui, effects);
     MODEL.with_borrow(|m| {
         ui.set_music(m.song().is_some());
         if let Some(song) = m.song() {
@@ -758,6 +784,13 @@ fn apply(ui: &Island) {
             ui.set_playing(song.playing);
         }
     });
+    // "Alles ruhig": nothing in the card place, no session. The open island
+    // is shorter then, but only as it opens (TALL).
+    let quiet = card_place() == motion::Place::Overview && MODEL.with_borrow(|m| m.overview().is_none());
+    if view == state::View::Open && !quiet {
+        TALL.set(true);
+    }
+    ui.set_calm(quiet && !TALL.get());
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
     MODEL.with_borrow(|m| {
@@ -1034,6 +1067,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = weak_keys.upgrade_in_event_loop(move |ui| match event {
             hotkeys::Event::Pressed(hotkeys::Key::DoNotDisturb) => act(&ui, |m, now| m.toggle_dnd(now)),
             hotkeys::Event::Pressed(hotkeys::Key::Note) => toggle_note(&ui),
+            hotkeys::Event::Escape => step_back(&ui),
+            hotkeys::Event::EscapeHeld(held) => ESC_HELD.set(held),
             hotkeys::Event::Registered(key, ok) => {
                 let (note, dnd) = TAKEN.get();
                 TAKEN.set(match key {
@@ -1123,7 +1158,8 @@ fn main() -> Result<(), slint::PlatformError> {
     if !args.iter().any(|a| a == "--no-poll") {
         let weak = island.as_weak();
         let over = Rc::new(Cell::new(false));
-        let esc_held = Cell::new(false);
+        let esc_down = Cell::new(false);
+        let esc_wanted = Cell::new(false);
         poll.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut p = POINT { x: 0, y: 0 };
@@ -1136,12 +1172,21 @@ fn main() -> Result<(), slint::PlatformError> {
             let (w, h) = if ui.get_open() { (640.0, ui.get_open_h()) } else { (288.0, 32.0) };
             let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
             let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
-            let ours = unsafe { GetForegroundWindow() } as isize == HWND.get();
-            // Esc steps back (step_back), once a press: over the open island,
-            // or in the note while it has the keyboard. Read here, as the
-            // island has the keyboard only for the note.
+            // Whether the island is the window in front: asked only while the
+            // note has the keyboard, the one time it counts.
+            let ours = NOTE_KEYS.get() && unsafe { GetForegroundWindow() } as isize == HWND.get();
+            // Esc steps back (step_back): over the open island, or in the
+            // note while it has the keyboard. The island holds the key then
+            // (hotkeys.rs), so it goes to the island alone; the island has
+            // the keyboard only for the note. Should another app hold Esc,
+            // it is read here, in the note only, once a press: anywhere else
+            // it would also reach the window in front.
+            let want_esc = (inside && ui.get_open()) || ours;
+            if esc_wanted.replace(want_esc) != want_esc {
+                hotkeys::hold_escape(want_esc);
+            }
             let esc = pressed(VK_ESCAPE);
-            if !esc_held.replace(esc) && esc && ((inside && ui.get_open()) || (NOTE_KEYS.get() && ours)) {
+            if !esc_down.replace(esc) && esc && ours && !ESC_HELD.get() {
                 step_back(&ui);
             }
             // The open note closes on a click beside the island, or once

@@ -4,13 +4,19 @@
 // window reach that thread as a thread message, and it says for each one
 // whether it got it: a shortcut another app holds (Coucou, while it runs) is
 // not registered, and the settings window shows "Belegt".
+//
+// Esc is held the same way, but only while the island asks for it
+// (`hold_escape`: the pointer over the open island, or the note with the
+// keyboard). A registered key goes to its thread alone, so the Esc that steps
+// the island back never reaches the window in front as well (a terminal would
+// cancel Claude's prompt or turn).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PeekMessageW, PM_NOREMOVE, PostThreadMessageW, WM_APP, WM_HOTKEY};
 
@@ -139,6 +145,11 @@ pub enum Event {
     Pressed(Key),
     /// A binding was registered (true) or another app holds it (false).
     Registered(Key, bool),
+    /// Esc, while the island holds it.
+    Escape,
+    /// Whether the island holds Esc now: false once let go, or when another
+    /// app holds it.
+    EscapeHeld(bool),
 }
 
 /// The bindings the thread is to register next; None leaves that key free
@@ -146,6 +157,10 @@ pub enum Event {
 static PENDING: Mutex<Vec<(Key, Option<Combo>)>> = Mutex::new(Vec::new());
 static THREAD: AtomicU32 = AtomicU32::new(0);
 const APPLY: u32 = WM_APP + 2;
+/// Esc held (wParam 1) or let go (0).
+const ESCAPE: u32 = WM_APP + 3;
+/// Esc's id, next to the shortcuts' 1 and 2.
+const ESCAPE_ID: i32 = 3;
 
 /// Registers the bindings on a thread of their own. `sink` hears each press
 /// and how each registration went, on that thread.
@@ -158,14 +173,30 @@ pub fn start(bindings: Vec<(Key, Option<Combo>)>, sink: impl Fn(Event) + Send + 
         THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
         let mut bound: Vec<(Key, Combo)> = Vec::new();
         apply(&mut bound, &sink);
+        let mut escape = false;
+        let mut escape_logged = false;
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
             match msg.message {
+                WM_HOTKEY if msg.wParam == ESCAPE_ID as usize => sink(Event::Escape),
                 WM_HOTKEY => {
                     if let Some((key, _)) = bound.iter().find(|(k, _)| k.id() as usize == msg.wParam) {
                         sink(Event::Pressed(*key));
                     }
                 }
                 APPLY => apply(&mut bound, &sink),
+                ESCAPE if (msg.wParam != 0) != escape => {
+                    if escape {
+                        unsafe { UnregisterHotKey(std::ptr::null_mut(), ESCAPE_ID) };
+                        escape = false;
+                    } else {
+                        escape = unsafe { RegisterHotKey(std::ptr::null_mut(), ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE as u32) } != 0;
+                        if !escape && !escape_logged {
+                            log::line("Esc is taken by another app; over the island it steps back only in the note");
+                            escape_logged = true;
+                        }
+                    }
+                    sink(Event::EscapeHeld(escape));
+                }
                 _ => {}
             }
         }
@@ -178,9 +209,19 @@ pub fn start(bindings: Vec<(Key, Option<Combo>)>, sink: impl Fn(Event) + Send + 
 /// New bindings, from the settings window.
 pub fn set(bindings: Vec<(Key, Option<Combo>)>) {
     *PENDING.lock().unwrap() = bindings;
+    post(APPLY, 0);
+}
+
+/// Holds Esc for the island, or lets it go again. The thread answers with
+/// `Event::EscapeHeld` when that changed something.
+pub fn hold_escape(on: bool) {
+    post(ESCAPE, on as usize);
+}
+
+fn post(message: u32, w: usize) {
     let thread = THREAD.load(Ordering::Relaxed);
     if thread != 0 {
-        unsafe { PostThreadMessageW(thread, APPLY, 0, 0) };
+        unsafe { PostThreadMessageW(thread, message, w, 0) };
     }
 }
 

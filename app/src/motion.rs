@@ -1,10 +1,10 @@
+// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src/core/anim.ts (`Spring`, `Tracked`, `cubicBezier`, `closeCurve`) and src/island/island.ts (`animateGeometry`), as `bezier`, `Tracked` and `Shape`.
+
 // The island's motion that can be decided without a window (the design pass
 // of 2026-11-04): which change of the orb ticks its ring, how the card place
 // of the open island changes, also as the island folds, and the island's
 // shape as it opens and folds. island.slint plays it, main.rs feeds it at
-// every apply. `Tracked` and `Shape` are taken from coucou-windows
-// (src/core/anim.ts `Spring`, `Tracked`, `closeCurve`; src/island/island.ts
-// `animateGeometry`, MIT, Copyright (c) 2026 Louis Raillé).
+// every apply.
 
 use std::time::Instant;
 
@@ -34,7 +34,7 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 
 /// Coucou's spring for what grows, SwiftUI's `.spring(response: 0.5,
 /// dampingFraction: 0.72)` as the macOS app has it: a little past its place
-/// after about 360 ms (3.8 %), to the hundredth of a pixel after about 1.2 s.
+/// after about 360 ms (3.8 %), at rest to a tenth of a pixel after about 0.95 s.
 const RESPONSE: f32 = 0.5;
 const DAMPING: f32 = 0.72;
 /// Coucou's curve for what shrinks: 340 ms, no overshoot.
@@ -97,7 +97,10 @@ impl Tracked {
             self.velocity += acc * h;
             self.value += self.velocity * h;
         }
-        if (self.target - self.value).abs() < 0.01 && self.velocity.abs() < 0.05 {
+        // At rest within a tenth of a pixel and a pixel a second: nothing on
+        // screen moves after that (Coucou waits for 0.01 px and 0.05 px/s,
+        // about 20 frames more of the island drawn again).
+        if (self.target - self.value).abs() < 0.1 && self.velocity.abs() < 1.0 {
             self.value = self.target;
             self.velocity = 0.0;
             self.moving = false;
@@ -120,21 +123,25 @@ impl Shape {
 
     /// Heads for `to`. The island's width, height and corners spring where
     /// they grow and run the close curve where they shrink; the orb springs
-    /// either way, as Coucou's Mochi does.
-    pub fn aim(&mut self, to: [f32; 6], now: Instant) {
+    /// either way, as Coucou's Mochi does. False when every target was there
+    /// already.
+    pub fn aim(&mut self, to: [f32; 6], now: Instant) -> bool {
         if !self.values.iter().any(|v| v.moving) {
             self.last = now;
         }
+        let mut changed = false;
         for (i, (v, to)) in self.values.iter_mut().zip(to).enumerate() {
             if to == v.target {
                 continue;
             }
+            changed = true;
             if i < 3 && to < v.target {
                 v.curve_to(to, now);
             } else {
                 v.spring_to(to);
             }
         }
+        changed
     }
 
     /// At `to` at once (Windows' animation effects off).
@@ -173,7 +180,7 @@ pub fn spring(ms: f32, duration: f32, bounce: f32) -> f32 {
 }
 
 /// A change into waiting, error or finished ticks the ring once
-/// (1.0 → 1.08 → 1.0, island.slint's `Orb`).
+/// (1.0 → 1.04 → 1.0, island.slint's `Orb`).
 pub fn ticks(from: Orb, to: Orb) -> bool {
     from != to && matches!(to, Orb::Waiting | Orb::Error | Orb::Finished)
 }
@@ -184,7 +191,7 @@ pub fn ticks(from: Orb, to: Orb) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     Overview,
-    /// Do not disturb: on, or picking how long.
+    /// Do not disturb's card: how long it still lasts, or the picker.
     DoNotDisturb,
     Note,
     /// Claude's permission card.
@@ -244,9 +251,9 @@ const TAKE_PLACE: Entrance = Entrance { from: 8.0, ms: 220 };
 /// How the card place changes from one apply to the next: `before` is what it
 /// showed in the open island (None while the island was folded or hidden),
 /// `after` what it shows now, and `open` whether the island still is open.
-/// Opening and folding move the open content as a whole (island.slint's
-/// `content-shown` and `content-dy`), the card with it; only a card that goes
-/// as the island folds leaves its picture, as its own element is gone at once.
+/// Opening and folding fade the open content as a whole (island.slint's
+/// `content-shown`), the card with it; only a card that goes as the island
+/// folds leaves its picture, as its own element is gone at once.
 pub fn cards(before: Option<&Place>, after: &Place, open: bool) -> Motion {
     let (exit, entrance) = match before {
         None => (None, None),
@@ -305,7 +312,7 @@ mod tests {
         assert!((progress(&frames[12], 1) - 0.88).abs() < 0.03, "{}", progress(&frames[12], 1));
         let peak = frames.iter().map(|f| progress(f, 0)).fold(0.0_f32, f32::max);
         assert!(peak > 1.03 && peak < 1.045, "a little past its place: {peak}");
-        assert!(frames.len() < 90, "at rest within about 1.2 s: {} frames", frames.len());
+        assert!(frames.len() < 65, "at rest within about a second: {} frames", frames.len());
         assert_eq!(*frames.last().unwrap(), OPEN);
     }
 
@@ -357,6 +364,14 @@ mod tests {
         assert_eq!(shape.frame(t0), (OPEN, false));
     }
 
+    #[test]
+    fn aiming_again_at_the_same_shape_changes_nothing() {
+        let t0 = Instant::now();
+        let mut shape = Shape::new(FOLDED, t0);
+        assert!(shape.aim(OPEN, t0));
+        assert!(!shape.aim(OPEN, t0));
+    }
+
     /// The change in an island that stays open (or opens).
     fn motion(before: Option<Place>, after: Place) -> Motion {
         cards(before.as_ref(), &after, true)
@@ -386,7 +401,7 @@ mod tests {
 
     #[test]
     fn opening_leaves_the_card_to_the_open_content() {
-        // content-shown and content-dy bring it down with the rest.
+        // content-shown fades it in with the rest.
         for card in [Place::Overview, Place::Permission, Place::Notice(0)] {
             assert_eq!(motion(None, card), Motion { exit: None, entrance: None });
         }

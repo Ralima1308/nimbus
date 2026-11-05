@@ -15,7 +15,8 @@ use crate::state::Orb;
 // The slide, refined after Apple's guidelines (board "Nimbus · Bewegung,
 // verfeinert", the owner's pick 2026-11-05), in ms: the old content goes
 // 12 px to the left and fades in 200; the new one starts 120 after the change
-// and comes in from 24 px on a spring (400 ms, bounce 0.1), at rest by 640.
+// and comes in from 24 px on a spring (400 ms, bounce 0.1), at rest 640
+// later (760 after the change).
 const OUT: f32 = 200.0;
 const OUT_DX: f32 = 12.0;
 const IN: f32 = 640.0;
@@ -331,10 +332,11 @@ impl Middle {
         self.settle(now);
         let Some(change) = change(&self.now, &content, back) else { return };
         // While content slides in, it changes in place: a step of the session,
-        // a minute, and another song or kind before it shows. Once it shows,
-        // another song or kind makes it leave in its turn.
+        // a minute, and another song or kind while the old content still
+        // leaves or before the new one starts. After that another song or
+        // kind makes it leave in its turn: there is room for one leaving.
         if let Some(Moving::Slide { start, .. }) = self.moving
-            && (!matches!(change, Change::Slide { .. }) || ms(start, now) < IN_DELAY)
+            && (!matches!(change, Change::Slide { .. }) || ms(start, now) < OUT.max(IN_DELAY))
         {
             self.now = content;
             return;
@@ -575,7 +577,7 @@ mod tests {
         assert_eq!(gone.cells.len(), 5);
         assert!(gone.dx < 0.0);
         assert_eq!((frame.now.dx, frame.now.opacity), (24.0, 0.0));
-        // The old one is gone before the new one is in.
+        // The old one is gone long before the new one rests.
         assert!(m.frame(after(start, 420)).leaving.is_none());
         let frame = m.frame(after(start, 863));
         assert!(!frame.moving && !frame.sliding && frame.leaving.is_none());
@@ -635,6 +637,22 @@ mod tests {
         assert_eq!(frame.leaving.unwrap().content, Content::Song("A · X".into()));
         assert_eq!(frame.now.content, session("Edit · a.rs"));
         assert!(!m.frame(after(start, 863)).moving);
+    }
+
+    #[test]
+    fn what_still_leaves_goes_on_leaving() {
+        // Song A gives way to the clock and, 150 ms later while A still fades
+        // out, the clock to song B: B comes in in the clock's place, A stays.
+        let start = Instant::now();
+        let mut m = folded(Content::Song("A · X".into()), start);
+        m.show(clock("09:05"), true, start);
+        m.show(Content::Song("B · Y".into()), true, after(start, 150));
+        let frame = m.frame(after(start, 150));
+        let gone = frame.leaving.unwrap();
+        assert_eq!(gone.content, Content::Song("A · X".into()));
+        assert!(gone.opacity > 0.25);
+        assert_eq!(frame.now.content, Content::Song("B · Y".into()));
+        assert!(m.frame(after(start, 200)).leaving.is_none());
     }
 
     #[test]

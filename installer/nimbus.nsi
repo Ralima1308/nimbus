@@ -58,6 +58,8 @@ Section
   SetOutPath "$INSTDIR"
   File "${RELEASE}\nimbus.exe"
   File "${RELEASE}\nimbus-hook.exe"
+  ; Inter is built into nimbus.exe; its licence (SIL OFL 1.1) goes along.
+  File "..\app\ui\fonts\Inter-LICENSE.txt"
   ; The sparse package names this logo; Windows reads it from the install folder.
   SetOutPath "$INSTDIR\Assets"
   File "..\app\identity\package\Assets\logo.png"
@@ -101,6 +103,7 @@ Section "Uninstall"
   Pop $0
   Delete "$INSTDIR\nimbus.exe"
   Delete "$INSTDIR\nimbus-hook.exe"
+  Delete "$INSTDIR\Inter-LICENSE.txt"
   Delete "$INSTDIR\Assets\logo.png"
   RMDir "$INSTDIR\Assets"
   Delete "$INSTDIR\uninstall.exe"

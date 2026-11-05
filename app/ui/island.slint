@@ -133,24 +133,17 @@ component Orb inherits Rectangle {
         }
     }
 
-    // Done: the ring turns green.
-    if root.state == OrbState.finished || root.green-on > 0 : Rectangle {
+    // Done: the ring turns green. Nothing going on: a white ring (the owner,
+    // 2026-11-05), standing still. One ring for both, so it keeps its strength
+    // while its colour turns from one to the other (two rings fading across
+    // each other dim it by a quarter halfway).
+    if root.state == OrbState.finished || root.state == OrbState.idle || root.green-on + root.white-on > 0 : Rectangle {
         width: root.width * 0.86 * root.swell;
         height: self.width;
         border-radius: self.width / 2;
         border-width: root.width / 16;
         border-color: root.ring-color;
-        opacity: root.green-on;
-    }
-
-    // Nothing going on: a white ring (the owner, 2026-11-05), standing still.
-    if root.state == OrbState.idle || root.white-on > 0 : Rectangle {
-        width: root.width * 0.86 * root.swell;
-        height: self.width;
-        border-radius: self.width / 2;
-        border-width: root.width / 16;
-        border-color: root.ring-color;
-        opacity: root.white-on;
+        opacity: root.green-on + root.white-on;
     }
 }
 
@@ -486,7 +479,7 @@ export component Island inherits Window {
     // Do not disturb: on, the minutes left ("24 min", empty without an end),
     // and whether the open island shows its card: the picker, or how long
     // still. main.rs keeps it (the moon puts it up, Esc away, and it follows
-    // do not disturb again whenever the island folds), so a card's motion can
+    // do not disturb again whenever the island opens), so a card's motion can
     // start before it changes.
     in property <bool> dnd;
     in property <string> dnd-left;
@@ -549,8 +542,9 @@ export component Island inherits Window {
         ? heading.height - one-line.preferred-height + pills.preferred-height - 28px : 0;
     // Open with nothing to show ("Alles ruhig"): the island is only as tall as
     // that needs, 112 instead of 160 px (the refined board, 6: Apple's
-    // expanded island grows with its content).
-    property <bool> calm: root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-who == "";
+    // expanded island grows with its content). main.rs decides it: only as
+    // the island opens, never shrinking an open island from under the pointer.
+    in property <bool> calm;
     property <length> calm-cut: root.calm ? 48px : 0;
     // Windows' "Animationseffekte" off (main.rs reads it): nothing moves, the
     // open content only fades (the refined board, 8).
@@ -585,16 +579,20 @@ export component Island inherits Window {
     changed orb-y-to => { root.shape-moved(); }
     changed orb-w-to => { root.shape-moved(); }
     // The open content fades in and out with the island, as Coucou's
-    // (#content, 200 ms). Each part also has its own `kept`,
-    // so one that comes up while the island folds (the overview in place of a
+    // (#content, 200 ms). Opening, it waits 120 ms for the island to grow
+    // nearly as wide as the cards, so none shows cut at the island's side.
+    // Each part also has its own `kept` on the same curve (`fade`), so one
+    // that comes up while the island folds (the overview in place of a
     // notification's card that has had its time) stays hidden instead of
-    // showing and fading out.
+    // showing and fading out. Without motion effects the island is folded at
+    // once, and so its open content goes at once.
+    property <duration> fade: root.reduce-motion && !root.open ? 0ms : 200ms;
     property <float> content-shown: root.open ? 1 : 0;
     animate content-shown {
-        duration: 200ms;
+        duration: root.fade;
+        delay: root.open && !root.reduce-motion ? 120ms : 0ms;
         easing: ease-in-out;
     }
-    property <length> content-dy: 0;
 
     // The whole window, drawn again after a picture (`picturing`).
     Rectangle {
@@ -636,10 +634,11 @@ export component Island inherits Window {
             clip: true;
             opacity: root.open ? 0 : 1;
             // As Coucou's clock and song title: opening, it fades out in
-            // 225 ms; folding, it comes back after 250 ms, over 325 ms.
+            // 225 ms; folding, it comes back after 250 ms (at once without
+            // motion effects, when the open content goes at once), over 325 ms.
             animate opacity {
                 duration: root.open ? 225ms : 325ms;
-                delay: root.open ? 0ms : 250ms;
+                delay: root.open || root.reduce-motion ? 0ms : 250ms;
                 easing: ease-out;
             }
             if root.mid-leaving : MiddleLine {
@@ -671,19 +670,25 @@ export component Island inherits Window {
         // Open, while Spotify has a song: a bar under the card (board
         // "Nimbus · Musik", A1) with the cover, the song and three buttons.
         // It hangs from the island's bottom, so it rides the island's spring
-        // when a card grows or goes (the refined board, 5).
+        // when a card grows or goes (the refined board, 5), and keeps 12 px
+        // from the island's sides as the cards do, rounded, its content
+        // standing still.
         if root.music : Rectangle {
             x: 12px;
             y: root.island-h - 12px - 44px;
-            width: 616px;
+            width: min(616px, root.island-w - 24px);
             height: 44px;
             border-radius: 10px;
+            clip: true;
             background: #141518;
             property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
+            animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
 
             HorizontalLayout {
+                x: 0;
+                width: 616px;
+                height: 44px;
                 padding-left: 8px;
                 padding-right: 8px;
                 spacing: 10px;
@@ -746,42 +751,21 @@ export component Island inherits Window {
         // card has grown (the note stays 106 px over a question waiting).
         card-spot := Rectangle {
             x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
+            y: 42px + (1 - root.card-in) * root.enter-from;
             width: 616px;
             height: 106px - root.calm-cut + (root.note-open ? 0 : root.ask-extra);
         }
-        // The card going (motion.rs): its picture fades out where it stood,
-        // rising when a card of its kind takes its place. Under the cards, so
-        // the one coming up covers it.
-        if root.ghost-out < 1 && root.ghost.width > 0 : Rectangle {
-            x: 12px;
-            y: root.ghost-y - root.ghost-rise * root.ghost-out;
-            width: 616px;
-            // Never over the music bar as it moves up (the refined board, 5).
-            height: root.music ? max(0, min(root.ghost-h, root.island-h - 12px - 44px - 8px - self.y)) : root.ghost-h;
-            border-radius: 10px;
-            clip: true;
-            opacity: 1 - root.ghost-out;
-            Image {
-                y: 0;
-                width: 100%;
-                height: root.ghost-h;
-                source: root.ghost;
-                image-fit: fill;
-            }
-        }
-
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
         if root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-other != "" : HorizontalLayout {
             x: 112px;
-            y: 13px + root.content-dy;
+            y: 13px;
             // Clear of the buttons at the top right.
             width: parent.width - 112px - 92px;
             height: 15px;
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
+            animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
             Rectangle {
                 y: 4px;
@@ -807,10 +791,10 @@ export component Island inherits Window {
         // moon also while do not disturb is on.
         if root.card == CardKind.none || root.note-open : HeaderButton {
             x: parent.width - 18px - 26px - 6px - 26px;
-            y: 9px + root.content-dy;
+            y: 9px;
             on: root.note-open;
             property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
+            animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
             clicked => { root.note-toggle(); }
             Path {
@@ -830,10 +814,10 @@ export component Island inherits Window {
         }
         if root.card == CardKind.none || root.note-open : HeaderButton {
             x: parent.width - 18px - 26px;
-            y: 9px + root.content-dy;
+            y: 9px;
             on: !root.note-open && (root.dnd || root.dnd-shown);
             property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
+            animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
             clicked => {
                 if root.note-open {
@@ -855,441 +839,477 @@ export component Island inherits Window {
             }
         }
 
-        // Do not disturb: how long, or how long still.
-        if root.card == CardKind.none && !root.note-open && root.dnd-shown : Rectangle {
+        // The card place: the cards stand in it, as large as the card at rest
+        // and rounded as the cards are. It keeps 12 px from the island's
+        // sides and bottom, or 8 px above Spotify's bar, which hangs from the
+        // island's bottom: as the island grows or shrinks, the place does too,
+        // so a card never shows cut straight at the island's side and never
+        // passes over or under the bar (the refined board, 5: nothing lies
+        // over anything).
+        Rectangle {
             x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px;
+            y: 42px;
+            width: min(616px, root.island-w - 24px);
+            height: max(0, root.island-h - 12px - 42px - (root.music ? 52px : 0));
             border-radius: 10px;
-            background: #141518;
-            property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
-            opacity: min(self.kept, root.content-shown) * root.card-in;
-
-            Moon {
-                x: 22px + (58px - 34px) / 2;
-                y: 24px + (58px - 34px) / 2;
-                width: 34px;
-                height: 34px;
-                ink: #f5f6f8;
-            }
-            Text {
-                x: 100px;
-                y: 20px;
-                width: parent.width - 118px;
-                text: !root.dnd ? "Nicht stören" : root.dnd-left == "" ? "Nicht stören · ohne Ende" : "Nicht stören · noch " + root.dnd-left;
-                color: #8e939c;
-                font-size: 11.5px;
-                overflow: elide;
-            }
-            Text {
-                x: 100px;
-                y: 38px;
-                width: parent.width - 118px;
-                text: root.dnd ? "Karten gehen ans Terminal" : "Wie lange?";
-                color: #f5f6f8;
-                font-size: 15px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            if !root.dnd : HorizontalLayout {
-                x: 100px;
-                y: parent.height - 18px - 28px;
-                width: parent.width - 118px;
-                height: 28px;
-                spacing: 8px;
-                alignment: start;
-                Pill {
-                    text: "15 min";
-                    clicked => { root.dnd-for(15); }
-                }
-                Pill {
-                    text: "30 min";
-                    clicked => { root.dnd-for(30); }
-                }
-                Pill {
-                    text: "1 Std.";
-                    clicked => { root.dnd-for(60); }
-                }
-                Pill {
-                    text: "Unbegrenzt";
-                    clicked => { root.dnd-for(0); }
-                }
-            }
-            if root.dnd : HorizontalLayout {
-                x: 100px;
-                y: parent.height - 18px - 28px;
-                width: parent.width - 118px;
-                height: 28px;
-                alignment: end;
-                Pill {
-                    text: "Ausschalten";
-                    fill: #3b9eff;
-                    ink: #0b0c0e;
-                    strong: true;
-                    clicked => { root.dnd-off(); }
-                }
-            }
-        }
-
-        // The note, open: one free text with the keyboard (Esc closes it, read
-        // with the pointer in main.rs).
-        if root.note-open : Rectangle {
-            x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px;
-            border-radius: 10px;
-            background: #141518;
             clip: true;
-            // No `kept`: the note holds the island open, so it never comes
-            // while the island folds.
-            opacity: root.content-shown * root.card-in;
 
-            Rectangle {
-                x: 18px;
-                y: 14px;
-                width: parent.width - 36px;
-                height: parent.height - 28px;
-                if root.note-text == "" : Text {
-                    x: 0;
-                    y: 0;
-                    vertical-alignment: top;
-                    horizontal-alignment: left;
-                    text: root.note-readonly ? "note.txt lässt sich nicht lesen." : "Notiz";
-                    color: #6b7079;
-                    font-size: 13px;
-                }
-                TextInput {
-                    width: 100%;
-                    height: 100%;
-                    single-line: false;
-                    wrap: word-wrap;
-                    read-only: root.note-readonly;
-                    text <=> root.note-text;
-                    color: #f5f6f8;
-                    font-size: 13px;
-                    selection-background-color: #16314d;
-                    init => { self.focus(); }
-                    edited => { root.note-edited(); }
-                }
-            }
-        }
-
-        if root.card == CardKind.none && !root.dnd-shown && !root.note-open : Rectangle {
-            x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px - root.calm-cut;
-            border-radius: 10px;
-            background: #141518;
-            property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
-            opacity: min(self.kept, root.content-shown) * root.card-in;
-
-            if root.ov-who == "" : VerticalLayout {
-                x: 100px;
-                width: parent.width - 118px;
-                alignment: center;
-                spacing: 4px;
-                Text {
-                    text: "Alles ruhig";
-                    color: #f5f6f8;
-                    font-size: 15px;
-                    font-weight: 600;
-                }
-                Text {
-                    text: "Keine Sitzung läuft.";
-                    color: #858a93;
-                    font-size: 12px;
-                }
-            }
-
-            if root.ov-who != "" : Rectangle {
-                x: 100px;
-                y: 18px;
-                width: parent.width - 118px;
-                height: parent.height - 30px;
-                Text {
-                    y: 0;
-                    width: parent.width;
-                    text: root.ov-who;
-                    color: #8e939c;
-                    font-size: 11.5px;
-                    overflow: elide;
-                }
-                Text {
-                    y: 17px;
-                    width: parent.width;
-                    text: root.ov-heading;
-                    color: root.ov-state == OrbState.waiting ? #fbc06a
-                        : root.ov-state == OrbState.finished ? #86efac
-                        : root.ov-state == OrbState.error ? #ff8a84
-                        : #f5f6f8;
-                    font-size: 15px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    y: 39px;
-                    width: parent.width;
-                    text: root.ov-older1;
-                    color: #9398a1;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-                Text {
-                    y: 56px;
-                    width: parent.width;
-                    text: root.ov-older2;
-                    color: #7d828b;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-                if root.ov-last != "" : Text {
-                    y: 39px;
-                    width: parent.width;
-                    height: 34px;
-                    text: root.ov-last;
-                    color: #9398a1;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    overflow: elide;
-                }
-            }
-        }
-
-        // Open: a Windows notification. The app's logo stands where the orb
-        // is; the bar at the bottom drains while the close time runs.
-        if root.card == CardKind.notice && !root.note-open : Rectangle {
-            x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px;
-            border-radius: 10px;
-            background: #141518;
-            clip: true;
-            property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
-            opacity: min(self.kept, root.content-shown) * root.card-in;
-
-            Rectangle {
-                x: 22px;
-                y: 24px;
-                width: 58px;
-                height: 58px;
-                border-radius: 14px;
+            // The card going (motion.rs): its picture fades out where it stood,
+            // rising when a card of its kind takes its place. Under the cards, so
+            // the one coming up covers it.
+            if root.ghost-out < 1 && root.ghost.width > 0 : Rectangle {
+                x: 0;
+                y: root.ghost-y - 42px - root.ghost-rise * root.ghost-out;
+                width: 616px;
+                height: root.ghost-h;
+                border-radius: 10px;
                 clip: true;
-                background: root.notice-logo.width > 0 ? transparent : #26292f;
+                opacity: 1 - root.ghost-out;
                 Image {
+                    y: 0;
                     width: 100%;
-                    height: 100%;
-                    source: root.notice-logo;
-                    image-fit: contain;
+                    height: root.ghost-h;
+                    source: root.ghost;
+                    image-fit: fill;
                 }
             }
-            HorizontalLayout {
-                x: 100px;
-                y: 18px;
-                width: parent.width - 118px;
-                height: 18px;
-                spacing: 8px;
-                alignment: start;
+
+            // Do not disturb: how long, or how long still.
+            if root.card == CardKind.none && !root.note-open && root.dnd-shown : Rectangle {
+                x: 0;
+                y: (1 - root.card-in) * root.enter-from;
+                width: 616px;
+                height: 106px;
+                border-radius: 10px;
+                background: #141518;
+                property <float> kept: root.open ? 1 : 0;
+                animate kept { duration: root.fade; easing: ease-in-out; }
+                opacity: min(self.kept, root.content-shown) * root.card-in;
+
+                Moon {
+                    x: 22px + (58px - 34px) / 2;
+                    y: 24px + (58px - 34px) / 2;
+                    width: 34px;
+                    height: 34px;
+                    ink: #f5f6f8;
+                }
                 Text {
-                    horizontal-stretch: 0;
-                    vertical-alignment: center;
-                    text: root.notice-app;
+                    x: 100px;
+                    y: 20px;
+                    width: parent.width - 118px;
+                    text: !root.dnd ? "Nicht stören" : root.dnd-left == "" ? "Nicht stören · ohne Ende" : "Nicht stören · noch " + root.dnd-left;
                     color: #8e939c;
                     font-size: 11.5px;
                     overflow: elide;
                 }
-                if root.notice-more != "" : Rectangle {
-                    horizontal-stretch: 0;
-                    width: more.preferred-width + 14px;
-                    border-radius: 9px;
-                    background: #26292f;
-                    more := Text {
-                        x: 7px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text: root.notice-more;
-                        color: #c9ccd2;
-                        font-size: 11px;
+                Text {
+                    x: 100px;
+                    y: 38px;
+                    width: parent.width - 118px;
+                    text: root.dnd ? "Karten gehen ans Terminal" : "Wie lange?";
+                    color: #f5f6f8;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if !root.dnd : HorizontalLayout {
+                    x: 100px;
+                    y: parent.height - 18px - 28px;
+                    width: parent.width - 118px;
+                    height: 28px;
+                    spacing: 8px;
+                    alignment: start;
+                    Pill {
+                        text: "15 min";
+                        clicked => { root.dnd-for(15); }
+                    }
+                    Pill {
+                        text: "30 min";
+                        clicked => { root.dnd-for(30); }
+                    }
+                    Pill {
+                        text: "1 Std.";
+                        clicked => { root.dnd-for(60); }
+                    }
+                    Pill {
+                        text: "Unbegrenzt";
+                        clicked => { root.dnd-for(0); }
+                    }
+                }
+                if root.dnd : HorizontalLayout {
+                    x: 100px;
+                    y: parent.height - 18px - 28px;
+                    width: parent.width - 118px;
+                    height: 28px;
+                    alignment: end;
+                    Pill {
+                        text: "Ausschalten";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        clicked => { root.dnd-off(); }
+                    }
+                }
+            }
+
+            // The note, open: one free text with the keyboard (Esc closes it, read
+            // with the pointer in main.rs).
+            if root.note-open : Rectangle {
+                x: 0;
+                y: (1 - root.card-in) * root.enter-from;
+                width: 616px;
+                height: 106px;
+                border-radius: 10px;
+                background: #141518;
+                clip: true;
+                // No `kept`: the note holds the island open, so it never comes
+                // while the island folds.
+                opacity: root.content-shown * root.card-in;
+
+                Rectangle {
+                    x: 18px;
+                    y: 14px;
+                    width: parent.width - 36px;
+                    height: parent.height - 28px;
+                    if root.note-text == "" : Text {
+                        x: 0;
+                        y: 0;
+                        vertical-alignment: top;
+                        horizontal-alignment: left;
+                        text: root.note-readonly ? "note.txt lässt sich nicht lesen." : "Notiz";
+                        color: #6b7079;
+                        font-size: 13px;
+                    }
+                    TextInput {
+                        width: 100%;
+                        height: 100%;
+                        single-line: false;
+                        wrap: word-wrap;
+                        read-only: root.note-readonly;
+                        text <=> root.note-text;
+                        color: #f5f6f8;
+                        font-size: 13px;
+                        selection-background-color: #16314d;
+                        init => { self.focus(); }
+                        edited => { root.note-edited(); }
+                    }
+                }
+            }
+
+            if root.card == CardKind.none && !root.dnd-shown && !root.note-open : Rectangle {
+                x: 0;
+                y: (1 - root.card-in) * root.enter-from;
+                width: 616px;
+                height: 106px - root.calm-cut;
+                border-radius: 10px;
+                background: #141518;
+                property <float> kept: root.open ? 1 : 0;
+                animate kept { duration: root.fade; easing: ease-in-out; }
+                opacity: min(self.kept, root.content-shown) * root.card-in;
+
+                if root.ov-who == "" : VerticalLayout {
+                    x: 100px;
+                    width: parent.width - 118px;
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "Alles ruhig";
+                        color: #f5f6f8;
+                        font-size: 15px;
                         font-weight: 600;
                     }
-                }
-            }
-            Text {
-                x: 100px;
-                y: 38px;
-                width: parent.width - 118px;
-                text: root.notice-title;
-                color: #f5f6f8;
-                font-size: 15px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                x: 100px;
-                y: 62px;
-                width: parent.width - 118px;
-                height: 36px;
-                text: root.notice-body;
-                color: #9398a1;
-                font-size: 12.5px;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-            Rectangle {
-                x: 0;
-                y: parent.height - 2px;
-                width: parent.width * root.notice-left;
-                height: 2px;
-                background: #3b9eff;
-                opacity: 0.7;
-            }
-        }
-
-        // Open: the card waiting for an answer. A question takes up to two
-        // lines and its answers wrap onto further rows; the card grows with
-        // them (`ask-extra`, which reads `heading` and `pills`: hence shown
-        // and hidden here rather than made with `if`).
-        Rectangle {
-            visible: root.card != CardKind.none && root.card != CardKind.notice && !root.note-open;
-            x: 12px;
-            y: 42px + root.content-dy + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px + root.ask-extra;
-            border-radius: 10px;
-            background: #141518;
-            property <float> kept: root.open ? 1 : 0;
-            animate kept { duration: 100ms; easing: ease-out; }
-            opacity: min(self.kept, root.content-shown) * root.card-in;
-
-            Text {
-                x: 100px;
-                y: 20px;
-                width: parent.width - 144px;
-                text: root.who;
-                color: #8e939c;
-                font-size: 11.5px;
-                overflow: elide;
-            }
-            // One line of the heading, to stop a question at two.
-            one-line := Text {
-                visible: false;
-                text: "X";
-                font-size: 15px;
-                font-weight: 600;
-            }
-            heading := Text {
-                x: 100px;
-                y: 38px;
-                width: parent.width - 144px;
-                height: min(self.preferred-height, 2 * one-line.preferred-height);
-                text: root.heading;
-                color: #f5f6f8;
-                font-size: 15px;
-                font-weight: 600;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-            if root.card == CardKind.approval : Text {
-                x: 100px;
-                y: 62px;
-                width: parent.width - 118px;
-                text: root.detail;
-                color: #9398a1;
-                font-size: 12px;
-                font-family: "Cascadia Mono";
-                overflow: elide;
-            }
-
-            // "Später": folds the island, nothing is answered.
-            later := TouchArea {
-                x: parent.width - 34px;
-                y: 12px;
-                width: 22px;
-                height: 22px;
-                clicked => { root.later(); }
-                Path {
-                    width: 10px;
-                    height: 10px;
-                    viewbox-width: 10;
-                    viewbox-height: 10;
-                    fill: transparent;
-                    stroke: later.has-hover ? #c9ccd2 : #6b7079;
-                    stroke-width: 1.6px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                    MoveTo { x: 2; y: 6.5; }
-                    LineTo { x: 5; y: 3.5; }
-                    LineTo { x: 8; y: 6.5; }
-                }
-            }
-
-            if root.card == CardKind.approval : HorizontalLayout {
-                x: 100px;
-                y: parent.height - 18px - 28px;
-                width: parent.width - 118px;
-                height: 28px;
-                alignment: end;
-                spacing: 8px;
-                Pill {
-                    text: "Ablehnen";
-                    fill: #1d1f23;
-                    ink: #c9ccd2;
-                    clicked => { root.deny(); }
-                }
-                Pill {
-                    text: "Erlauben";
-                    fill: #3b9eff;
-                    ink: #0b0c0e;
-                    strong: true;
-                    clicked => { root.allow(); }
-                }
-            }
-
-            // The answers wrap onto as many rows as they need; "Im Terminal"
-            // and "Fertig" stay at the right end of the last one. The width is
-            // a plain length (616 - 118) so the layout reports all its rows.
-            Rectangle {
-                visible: root.card == CardKind.question;
-                x: 100px;
-                y: parent.height - 18px - self.height;
-                width: 498px;
-                height: pills.preferred-height;
-                pills := FlexboxLayout {
-                    width: 498px;
-                    spacing: 8px;
-                    alignment: stretch;
-                    for answer[i] in root.answers : Pill {
-                        text: answer.label;
-                        fill: answer.picked ? #16314d : #26292f;
-                        ink: answer.picked ? #cfe6ff : #f5f6f8;
-                        ticked: answer.picked;
-                        clicked => { root.pick(i); }
+                    Text {
+                        text: "Keine Sitzung läuft.";
+                        color: #858a93;
+                        font-size: 12px;
                     }
-                    HorizontalLayout {
-                        horizontal-stretch: 1;
-                        alignment: end;
-                        spacing: 8px;
-                        Pill {
-                            text: "Im Terminal";
-                            fill: transparent;
-                            ink: #858a93;
-                            size: 12px;
-                            clicked => { root.terminal(); }
+                }
+
+                if root.ov-who != "" : Rectangle {
+                    x: 100px;
+                    y: 18px;
+                    width: parent.width - 118px;
+                    height: parent.height - 30px;
+                    Text {
+                        y: 0;
+                        width: parent.width;
+                        text: root.ov-who;
+                        color: #8e939c;
+                        font-size: 11.5px;
+                        overflow: elide;
+                    }
+                    Text {
+                        y: 17px;
+                        width: parent.width;
+                        text: root.ov-heading;
+                        color: root.ov-state == OrbState.waiting ? #fbc06a
+                            : root.ov-state == OrbState.finished ? #86efac
+                            : root.ov-state == OrbState.error ? #ff8a84
+                            : #f5f6f8;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        y: 39px;
+                        width: parent.width;
+                        text: root.ov-older1;
+                        color: #9398a1;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    Text {
+                        y: 56px;
+                        width: parent.width;
+                        text: root.ov-older2;
+                        color: #7d828b;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    if root.ov-last != "" : Text {
+                        y: 39px;
+                        width: parent.width;
+                        height: 34px;
+                        text: root.ov-last;
+                        color: #9398a1;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Open: a Windows notification. The app's logo stands where the orb
+            // is; the bar at the bottom drains while the close time runs.
+            if root.card == CardKind.notice && !root.note-open : Rectangle {
+                x: 0;
+                y: (1 - root.card-in) * root.enter-from;
+                width: 616px;
+                height: 106px;
+                border-radius: 10px;
+                background: #141518;
+                clip: true;
+                property <float> kept: root.open ? 1 : 0;
+                animate kept { duration: root.fade; easing: ease-in-out; }
+                opacity: min(self.kept, root.content-shown) * root.card-in;
+
+                Rectangle {
+                    x: 22px;
+                    y: 24px;
+                    width: 58px;
+                    height: 58px;
+                    border-radius: 14px;
+                    clip: true;
+                    background: root.notice-logo.width > 0 ? transparent : #26292f;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.notice-logo;
+                        image-fit: contain;
+                    }
+                }
+                HorizontalLayout {
+                    x: 100px;
+                    y: 18px;
+                    width: parent.width - 118px;
+                    height: 18px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        horizontal-stretch: 0;
+                        vertical-alignment: center;
+                        text: root.notice-app;
+                        color: #8e939c;
+                        font-size: 11.5px;
+                        overflow: elide;
+                    }
+                    if root.notice-more != "" : Rectangle {
+                        horizontal-stretch: 0;
+                        width: more.preferred-width + 14px;
+                        border-radius: 9px;
+                        background: #26292f;
+                        more := Text {
+                            x: 7px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: root.notice-more;
+                            color: #c9ccd2;
+                            font-size: 11px;
+                            font-weight: 600;
                         }
-                        if root.multi : Pill {
-                            property <bool> ready: root.any-picked;
-                            text: "Fertig";
-                            fill: self.ready ? #3b9eff : #26292f;
-                            ink: self.ready ? #0b0c0e : #6b7079;
-                            strong: true;
-                            enabled: self.ready;
-                            clicked => { root.done(); }
+                    }
+                }
+                Text {
+                    x: 100px;
+                    y: 38px;
+                    width: parent.width - 118px;
+                    text: root.notice-title;
+                    color: #f5f6f8;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    x: 100px;
+                    y: 62px;
+                    width: parent.width - 118px;
+                    height: 36px;
+                    text: root.notice-body;
+                    color: #9398a1;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 2px;
+                    width: parent.width * root.notice-left;
+                    height: 2px;
+                    background: #3b9eff;
+                    opacity: 0.7;
+                }
+            }
+
+            // Open: the card waiting for an answer. A question takes up to two
+            // lines and its answers wrap onto further rows; the card grows with
+            // them (`ask-extra`, which reads `heading` and `pills`: hence shown
+            // and hidden here rather than made with `if`).
+            Rectangle {
+                visible: root.card != CardKind.none && root.card != CardKind.notice && !root.note-open;
+                x: 0;
+                y: (1 - root.card-in) * root.enter-from;
+                width: 616px;
+                height: 106px + root.ask-extra;
+                border-radius: 10px;
+                background: #141518;
+                property <float> kept: root.open ? 1 : 0;
+                animate kept { duration: root.fade; easing: ease-in-out; }
+                opacity: min(self.kept, root.content-shown) * root.card-in;
+
+                Text {
+                    x: 100px;
+                    y: 20px;
+                    width: parent.width - 144px;
+                    text: root.who;
+                    color: #8e939c;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+                // One line of the heading, to stop a question at two.
+                one-line := Text {
+                    visible: false;
+                    text: "X";
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+                heading := Text {
+                    x: 100px;
+                    y: 38px;
+                    width: parent.width - 144px;
+                    height: min(self.preferred-height, 2 * one-line.preferred-height);
+                    text: root.heading;
+                    color: #f5f6f8;
+                    font-size: 15px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                if root.card == CardKind.approval : Text {
+                    x: 100px;
+                    y: 62px;
+                    width: parent.width - 118px;
+                    text: root.detail;
+                    color: #9398a1;
+                    font-size: 12px;
+                    font-family: "Cascadia Mono";
+                    overflow: elide;
+                }
+
+                // "Später": folds the island, nothing is answered.
+                later := TouchArea {
+                    x: parent.width - 34px;
+                    y: 12px;
+                    width: 22px;
+                    height: 22px;
+                    clicked => { root.later(); }
+                    Path {
+                        width: 10px;
+                        height: 10px;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        fill: transparent;
+                        stroke: later.has-hover ? #c9ccd2 : #6b7079;
+                        stroke-width: 1.6px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        MoveTo { x: 2; y: 6.5; }
+                        LineTo { x: 5; y: 3.5; }
+                        LineTo { x: 8; y: 6.5; }
+                    }
+                }
+
+                if root.card == CardKind.approval : HorizontalLayout {
+                    x: 100px;
+                    y: parent.height - 18px - 28px;
+                    width: parent.width - 118px;
+                    height: 28px;
+                    alignment: end;
+                    spacing: 8px;
+                    Pill {
+                        text: "Ablehnen";
+                        fill: #1d1f23;
+                        ink: #c9ccd2;
+                        clicked => { root.deny(); }
+                    }
+                    Pill {
+                        text: "Erlauben";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        clicked => { root.allow(); }
+                    }
+                }
+
+                // The answers wrap onto as many rows as they need; "Im Terminal"
+                // and "Fertig" stay at the right end of the last one. The width is
+                // a plain length (616 - 118) so the layout reports all its rows.
+                Rectangle {
+                    visible: root.card == CardKind.question;
+                    x: 100px;
+                    y: parent.height - 18px - self.height;
+                    width: 498px;
+                    height: pills.preferred-height;
+                    pills := FlexboxLayout {
+                        width: 498px;
+                        spacing: 8px;
+                        alignment: stretch;
+                        for answer[i] in root.answers : Pill {
+                            text: answer.label;
+                            fill: answer.picked ? #16314d : #26292f;
+                            ink: answer.picked ? #cfe6ff : #f5f6f8;
+                            ticked: answer.picked;
+                            clicked => { root.pick(i); }
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            alignment: end;
+                            spacing: 8px;
+                            Pill {
+                                text: "Im Terminal";
+                                fill: transparent;
+                                ink: #858a93;
+                                size: 12px;
+                                clicked => { root.terminal(); }
+                            }
+                            if root.multi : Pill {
+                                property <bool> ready: root.any-picked;
+                                text: "Fertig";
+                                fill: self.ready ? #3b9eff : #26292f;
+                                ink: self.ready ? #0b0c0e : #6b7079;
+                                strong: true;
+                                enabled: self.ready;
+                                clicked => { root.done(); }
+                            }
                         }
                     }
                 }

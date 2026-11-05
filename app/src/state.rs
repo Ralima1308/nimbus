@@ -487,7 +487,7 @@ impl Model {
         self.notice.as_ref().and_then(|n| n.until)
     }
 
-    #[cfg(test)]
+    /// Do not disturb as it stands.
     pub fn dnd(&self) -> Dnd {
         self.dnd
     }
