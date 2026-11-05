@@ -1,5 +1,11 @@
 // The island at the top of the screen and its orb.
 
+// Inter, as on every mockup (and in Coucou), shipped inside the exe: build.rs
+// embeds the files. SIL Open Font License 1.1, fonts/Inter-LICENSE.txt.
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+
 export enum OrbState { still, idle, working, waiting, error, finished }
 
 // The orb, drawn in a square of any size. The core is always white; the ring
@@ -37,12 +43,26 @@ component Orb inherits Rectangle {
     property <float> swell: 1 + 0.04 * sin(max(0, 1 - (root.ticks - root.tick-run)) * 180deg);
 
     // The white core, the same in every state. It keeps still at rest too: a
-    // calm orb costs no frames (the owner, 2026-11-04).
+    // calm orb costs no frames (the owner, 2026-11-04). Its light sits at the
+    // top left (38 %, 34 %) and it darkens towards the bottom right, as on the
+    // mockups' radial gradient (r 70 %). Slint's radial gradient is always
+    // centred, so a square centred on that light carries it, its farthest
+    // corner at 70 % of the core; past it the core keeps the gradient's last
+    // colour.
     Rectangle {
         width: root.core;
         height: self.width;
         border-radius: self.width / 2;
-        background: @radial-gradient(circle, #ffffff 0%, #d4d7dd 55%, #6b7079 100%);
+        clip: true;
+        background: #6b7079;
+        property <length> light: self.width * 0.7 * sqrt(2);
+        Rectangle {
+            x: parent.width * 0.38 - self.width / 2;
+            y: parent.height * 0.34 - self.height / 2;
+            width: parent.light;
+            height: self.width;
+            background: @radial-gradient(circle, #ffffff 0%, #d4d7dd 55%, #6b7079 100%);
+        }
     }
 
     // A blue arc circles the orb.
@@ -55,8 +75,10 @@ component Orb inherits Rectangle {
         viewbox-width: 40;
         viewbox-height: 40;
         fill: transparent;
-        stroke: root.ring-color;
-        stroke-width: root.width / 14;
+        // It fades out towards its tail, as on the mockups: a gradient along
+        // the chord from its tail to its head, turning with it.
+        stroke: @linear-gradient(arc.from + 65deg + 180deg, root.ring-color.with-alpha(0) 0%, root.ring-color 100%);
+        stroke-width: root.width / 12;
         stroke-line-cap: round;
         MoveTo {
             x: 20 + 17 * cos(arc.from);
@@ -379,6 +401,7 @@ component MediaButton inherits Rectangle {
 }
 
 export component Island inherits Window {
+    default-font-family: "Inter";
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -1373,6 +1396,7 @@ export struct NoticeApp {
 
 // The settings window (board "Nimbus · Einstellungen"), opened from the tray.
 export component SettingsWindow inherits Window {
+    default-font-family: "Inter";
     no-frame: true;
     title: "Nimbus";
     icon: root.app-icon;

@@ -21,6 +21,10 @@ Each file taken over says so in its first line.
 | `app/src/notifications.rs` | `src-tauri/src/notifications.rs`, `src/core/notifications.ts` (appRows) | one thread taking commands (listen, ask, a new notification) instead of a generation counter; a callback instead of Tauri's events; the logos decoded into pixels with `image` (96 px) instead of data URLs; no colour wash |
 | `app/src/music.rs` | `src-tauri/src/spotify.rs` | the title, the artist, the cover and three buttons only (no position, shuffle, repeat or "open"); always on; a callback instead of Tauri's events; the cover decoded with `image` |
 
+## Inter
+
+The typeface Inter 4.1 (github.com/rsms/inter, © 2016 The Inter Project Authors) is embedded in nimbus.exe: `app/ui/fonts/Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`. It is under the SIL Open Font License 1.1, whose full text is `app/ui/fonts/Inter-LICENSE.txt`.
+
 ## MIT licence
 
 ```
