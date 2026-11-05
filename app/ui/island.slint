@@ -46,22 +46,23 @@ component Orb inherits Rectangle {
     // calm orb costs no frames (the owner, 2026-11-04). Its light sits at the
     // top left (38 %, 34 %) and it darkens towards the bottom right, as on the
     // mockups' radial gradient (r 70 %). Slint's radial gradient is always
-    // centred, so a square centred on that light carries it, its farthest
-    // corner at 70 % of the core; past it the core keeps the gradient's last
-    // colour.
+    // centred and reaches its last stop at the square's corners, so a square
+    // centred on that light carries it: 1.32 times the core, which covers the
+    // whole core (no edge where the square would end, the owner's find), its
+    // corners 0.933 of the core away. The mockup's stops (0, 55 %, 100 % of
+    // r = 0.7) are scaled by 0.7 / 0.933 to 0, 41 %, 75 %.
     Rectangle {
         width: root.core;
         height: self.width;
         border-radius: self.width / 2;
         clip: true;
         background: #6b7079;
-        property <length> light: self.width * 0.7 * sqrt(2);
         Rectangle {
             x: parent.width * 0.38 - self.width / 2;
             y: parent.height * 0.34 - self.height / 2;
-            width: parent.light;
+            width: parent.width * 1.32;
             height: self.width;
-            background: @radial-gradient(circle, #ffffff 0%, #d4d7dd 55%, #6b7079 100%);
+            background: @radial-gradient(circle, #ffffff 0%, #d4d7dd 41%, #6b7079 75%, #6b7079 100%);
         }
     }
 
