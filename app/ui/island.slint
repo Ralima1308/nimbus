@@ -52,19 +52,21 @@ component Orb inherits Rectangle {
     // centred on that light carries it: 1.32 times the core, which covers the
     // whole core (no edge where the square would end, the owner's find), its
     // corners 0.933 of the core away. The mockup's stops (0, 55 %, 100 % of
-    // r = 0.7) are scaled by 0.7 / 0.933 to 0, 41 %, 75 %.
+    // r = 0.7) are scaled by 0.7 / 0.933 to 0, 41 %, 75 %. Its shade ends in
+    // a light grey, not the mockups' #6b7079, which sank into the black island
+    // and left the folded orb a small bright spot (the owner, 2026-11-07).
     Rectangle {
         width: root.core;
         height: self.width;
         border-radius: self.width / 2;
         clip: true;
-        background: #6b7079;
+        background: #a0a5ae;
         Rectangle {
             x: parent.width * 0.38 - self.width / 2;
             y: parent.height * 0.34 - self.height / 2;
             width: parent.width * 1.32;
             height: self.width;
-            background: @radial-gradient(circle, #ffffff 0%, #d4d7dd 41%, #6b7079 75%, #6b7079 100%);
+            background: @radial-gradient(circle, #ffffff 0%, #e2e5e9 41%, #a0a5ae 75%, #a0a5ae 100%);
         }
     }
 
@@ -102,7 +104,7 @@ component Orb inherits Rectangle {
         width: root.width * 0.86 * root.swell;
         height: self.width;
         border-radius: self.width / 2;
-        border-width: root.width / 16;
+        border-width: max(2px, root.width / 16);
         border-color: root.ring-color;
         opacity: (0.45 + 0.55 * self.pulse) * root.amber-on;
     }
@@ -116,7 +118,7 @@ component Orb inherits Rectangle {
         viewbox-height: 40;
         fill: transparent;
         stroke: root.ring-color;
-        stroke-width: root.width / 14;
+        stroke-width: max(2px, root.width / 14);
         stroke-line-cap: round;
         // From 300 deg round to 240 deg: a gap at the top right.
         MoveTo {
@@ -141,7 +143,7 @@ component Orb inherits Rectangle {
         width: root.width * 0.86 * root.swell;
         height: self.width;
         border-radius: self.width / 2;
-        border-width: root.width / 16;
+        border-width: max(2px, root.width / 16);
         border-color: root.ring-color;
         opacity: root.green-on + root.white-on;
     }
@@ -164,7 +166,7 @@ component Pill inherits Rectangle {
     in property <bool> strong;
     in property <bool> ticked;
     in property <bool> enabled: true;
-    in property <length> size: 12.5px;
+    in property <length> size: 13px;
     callback clicked;
 
     height: 28px;
@@ -263,7 +265,7 @@ component MiddleLine inherits Rectangle {
     zero := Text {
         visible: false;
         text: "0";
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 500;
     }
 
@@ -288,7 +290,7 @@ component MiddleLine inherits Rectangle {
             text: root.layer.text;
             color: root.ink;
             overflow: elide;
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: 500;
         }
         if root.layer.kind == MiddleKind.clock : HorizontalLayout {
@@ -297,7 +299,7 @@ component MiddleLine inherits Rectangle {
                     vertical-alignment: center;
                     text: cell.text;
                     color: root.ink;
-                    font-size: 12.5px;
+                    font-size: 13px;
                     font-weight: 500;
                 }
                 if cell.digit : Rectangle {
@@ -316,7 +318,7 @@ component MiddleLine inherits Rectangle {
                             vertical-alignment: center;
                             text: cell.text;
                             color: root.ink;
-                            font-size: 12.5px;
+                            font-size: 13px;
                             font-weight: 500;
                         }
                         if cell.old != "" : Text {
@@ -327,7 +329,7 @@ component MiddleLine inherits Rectangle {
                             vertical-alignment: center;
                             text: cell.old;
                             color: root.ink;
-                            font-size: 12.5px;
+                            font-size: 13px;
                             font-weight: 500;
                         }
                         Rectangle {
@@ -560,17 +562,18 @@ export component Island inherits Window {
     out property <length> island-w-to: root.open ? 640px : 288px;
     out property <length> island-h-to: root.open ? root.open-h : 32px;
     out property <length> island-r-to: root.open ? 22px : 14px;
-    // Open, centred on the card, also on a taller question card; on the short
-    // "Alles ruhig" card a size smaller, same centre.
-    out property <length> orb-x-to: !root.open ? 21px : root.calm ? 43px : 34px;
-    out property <length> orb-y-to: !root.open ? 5px : root.calm ? 51px : 66px + root.ask-extra / 2;
-    out property <length> orb-w-to: !root.open ? 22px : root.calm ? 40px : 58px;
+    // Folded 26 px (22 before 2026-11-07, too small to make out), centred at
+    // (32, 16). Open, centred on the card, also on a taller question card; on
+    // the short "Alles ruhig" card a size smaller, same centre.
+    out property <length> orb-x-to: !root.open ? 19px : root.calm ? 43px : 34px;
+    out property <length> orb-y-to: !root.open ? 3px : root.calm ? 51px : 66px + root.ask-extra / 2;
+    out property <length> orb-w-to: !root.open ? 26px : root.calm ? 40px : 58px;
     in-out property <length> island-w: 288px;
     in-out property <length> island-h: 32px;
     in-out property <length> island-r: 14px;
-    in-out property <length> orb-x: 21px;
-    in-out property <length> orb-y: 5px;
-    in-out property <length> orb-w: 22px;
+    in-out property <length> orb-x: 19px;
+    in-out property <length> orb-y: 3px;
+    in-out property <length> orb-w: 26px;
     callback shape-moved();
     changed island-w-to => { root.shape-moved(); }
     changed island-h-to => { root.shape-moved(); }
@@ -714,7 +717,7 @@ export component Island inherits Window {
                         vertical-alignment: center;
                         text: root.song-title;
                         color: #f5f6f8;
-                        font-size: 12.5px;
+                        font-size: 13px;
                         font-weight: 600;
                         overflow: elide;
                         horizontal-stretch: 0;
@@ -782,7 +785,7 @@ export component Island inherits Window {
             Text {
                 text: root.ov-other;
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 overflow: elide;
             }
         }
@@ -899,7 +902,7 @@ export component Island inherits Window {
                     width: parent.width - 118px;
                     text: !root.dnd ? "Nicht stören" : root.dnd-left == "" ? "Nicht stören · ohne Ende" : "Nicht stören · noch " + root.dnd-left;
                     color: #8e939c;
-                    font-size: 11.5px;
+                    font-size: 12px;
                     overflow: elide;
                 }
                 Text {
@@ -1035,7 +1038,7 @@ export component Island inherits Window {
                         width: parent.width;
                         text: root.ov-who;
                         color: #8e939c;
-                        font-size: 11.5px;
+                        font-size: 12px;
                         overflow: elide;
                     }
                     Text {
@@ -1120,7 +1123,7 @@ export component Island inherits Window {
                         vertical-alignment: center;
                         text: root.notice-app;
                         color: #8e939c;
-                        font-size: 11.5px;
+                        font-size: 12px;
                         overflow: elide;
                     }
                     if root.notice-more != "" : Rectangle {
@@ -1156,7 +1159,7 @@ export component Island inherits Window {
                     height: 36px;
                     text: root.notice-body;
                     color: #9398a1;
-                    font-size: 12.5px;
+                    font-size: 13px;
                     wrap: word-wrap;
                     overflow: elide;
                 }
@@ -1192,7 +1195,7 @@ export component Island inherits Window {
                     width: parent.width - 144px;
                     text: root.who;
                     color: #8e939c;
-                    font-size: 11.5px;
+                    font-size: 12px;
                     overflow: elide;
                 }
                 // One line of the heading, to stop a question at two.
@@ -1371,7 +1374,7 @@ component SettingRow inherits Rectangle {
         vertical-alignment: center;
         text: root.label;
         color: #f5f6f8;
-        font-size: 13.5px;
+        font-size: 14px;
         font-weight: 500;
     }
     if !root.last : Rectangle {
@@ -1529,7 +1532,7 @@ export component SettingsWindow inherits Window {
             vertical-alignment: center;
             text: "Nimbus";
             color: #c9ccd2;
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: 600;
         }
         close := TouchArea {
@@ -1571,7 +1574,7 @@ export component SettingsWindow inherits Window {
             Text {
                 text: "AGENTEN";
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-weight: 600;
                 letter-spacing: 1.2px;
             }
@@ -1586,7 +1589,7 @@ export component SettingsWindow inherits Window {
                     vertical-alignment: center;
                     text: "Coucou läuft noch. Pausiere es, sonst antworten zwei Inseln.";
                     color: #fbc06a;
-                    font-size: 12.5px;
+                    font-size: 13px;
                     overflow: elide;
                 }
             }
@@ -1650,7 +1653,7 @@ export component SettingsWindow inherits Window {
             Text {
                 text: "BENACHRICHTIGUNGEN";
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-weight: 600;
                 letter-spacing: 1.2px;
             }
@@ -1677,7 +1680,7 @@ export component SettingsWindow inherits Window {
                             vertical-alignment: center;
                             text: "Ohne Paket-Identität kommen keine Benachrichtigungen an.";
                             color: #fbc06a;
-                            font-size: 12.5px;
+                            font-size: 13px;
                             overflow: elide;
                         }
                     }
@@ -1705,7 +1708,7 @@ export component SettingsWindow inherits Window {
                             vertical-alignment: center;
                             text: app.name;
                             color: #f5f6f8;
-                            font-size: 13.5px;
+                            font-size: 14px;
                             font-weight: 500;
                             overflow: elide;
                         }
@@ -1723,7 +1726,7 @@ export component SettingsWindow inherits Window {
             Text {
                 text: "ALLGEMEIN";
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-weight: 600;
                 letter-spacing: 1.2px;
             }
@@ -1757,7 +1760,7 @@ export component SettingsWindow inherits Window {
             Text {
                 text: "TASTENKÜRZEL";
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-weight: 600;
                 letter-spacing: 1.2px;
             }
@@ -1841,7 +1844,7 @@ export component SettingsWindow inherits Window {
             Text {
                 text: root.preview-path;
                 color: #8e939c;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-family: "Cascadia Mono";
                 overflow: elide;
             }
@@ -1863,7 +1866,7 @@ export component SettingsWindow inherits Window {
                             color: line.kind == DiffKind.added ? #86efac
                                 : line.kind == DiffKind.removed ? #ff8a84
                                 : #9398a1;
-                            font-size: 11.5px;
+                            font-size: 12px;
                             font-family: "Cascadia Mono";
                         }
                     }

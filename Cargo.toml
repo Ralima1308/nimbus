@@ -1,6 +1,11 @@
 [workspace]
 members = ["app", "hook"]
+# Slint's Skia renderer with Nimbus' ClearType-like text (vendor/README.md).
+exclude = ["vendor"]
 resolver = "3"
+
+[patch.crates-io]
+i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
 
 [profile.release]
 lto = "thin"

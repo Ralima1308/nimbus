@@ -746,6 +746,27 @@ fn move_cards(ui: &Island, effects: bool) {
     }
 }
 
+/// Text as Windows draws its own: ClearType's subpixel edges in the order of
+/// the screen's subpixels while ClearType is on, else grey edges (the owner,
+/// 2026-11-07: Slint's grey ones looked "runterskaliert"). Read at the start;
+/// the renderer is patched for it in vendor/ (vendor/README.md).
+fn text_edges() {
+    use i_slint_renderer_skia::lcd_text::{self, Order};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGORIENTATION, SPI_GETFONTSMOOTHINGTYPE, SystemParametersInfoW,
+    };
+    let read = |what| {
+        let mut value: u32 = 0;
+        let ok = unsafe { SystemParametersInfoW(what, 0, (&mut value as *mut u32).cast(), 0) } != 0;
+        ok.then_some(value)
+    };
+    // FE_FONTSMOOTHINGCLEARTYPE, FE_FONTSMOOTHINGORIENTATIONRGB.
+    let cleartype = read(SPI_GETFONTSMOOTHING).is_some_and(|on| on != 0) && read(SPI_GETFONTSMOOTHINGTYPE) == Some(2);
+    let order = cleartype.then(|| if read(SPI_GETFONTSMOOTHINGORIENTATION) == Some(0) { Order::Bgr } else { Order::Rgb });
+    lcd_text::set(order);
+    log::line(format!("text edges: {}", order.map_or("grey".to_string(), |o| format!("ClearType {o:?}"))));
+}
+
 /// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
 /// off, nothing on the island moves (board "Nimbus · Bewegung, verfeinert", 8).
 /// Read once at every apply (and by the clock each minute), so a change there
@@ -999,6 +1020,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::var_os("SLINT_BACKEND").is_none() {
         slint::BackendSelector::new().backend_name("winit".into()).renderer_name("skia-software".into()).select()?;
     }
+    text_edges();
 
     let island = Island::new()?;
     FIXED.set(arg_state(&args));

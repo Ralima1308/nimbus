@@ -279,7 +279,7 @@ mod tests {
         assert!((1..200).all(|i| spring(i as f32 * 5.0, 280.0, 0.0) <= 1.0));
     }
 
-    const FOLDED: [f32; 6] = [288.0, 32.0, 14.0, 21.0, 5.0, 22.0];
+    const FOLDED: [f32; 6] = [288.0, 32.0, 14.0, 19.0, 3.0, 26.0];
     const OPEN: [f32; 6] = [640.0, 160.0, 22.0, 34.0, 66.0, 58.0];
 
     /// The shape from `from` heading for `to`, frame by frame every 16 ms:

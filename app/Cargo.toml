@@ -1,11 +1,14 @@
 [package]
 name = "nimbus"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 build = "build.rs"
 
 [dependencies]
 slint = { version = "1.18.1", features = ["renderer-skia", "software-renderer-path", "raw-window-handle-06", "unstable-winit-030"] }
+# Slint's own Skia renderer, patched in vendor/ (vendor/README.md): main.rs sets
+# ClearType-like text through it. Pinned to Slint's version.
+i-slint-renderer-skia = { version = "=1.18.1", default-features = false }
 # The relay pipe (pipe.rs) runs on its own thread with a tokio runtime.
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 serde_json = { version = "1", features = ["preserve_order"] }
