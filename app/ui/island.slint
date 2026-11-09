@@ -295,12 +295,17 @@ component MiddleLine inherits Rectangle {
         }
         if root.layer.kind == MiddleKind.clock : HorizontalLayout {
             for cell in root.cells : HorizontalLayout {
-                if !cell.digit : Text {
-                    vertical-alignment: center;
-                    text: cell.text;
-                    color: root.ink;
-                    font-size: 13px;
-                    font-weight: 500;
+                // The colon is a text of its own, so Inter does not raise it
+                // to the digits' height as it does within one run: 2 px up.
+                if !cell.digit : VerticalLayout {
+                    padding-bottom: cell.text == ":" ? 4px : 0px;
+                    Text {
+                        vertical-alignment: center;
+                        text: cell.text;
+                        color: root.ink;
+                        font-size: 13px;
+                        font-weight: 500;
+                    }
                 }
                 if cell.digit : Rectangle {
                     width: zero.preferred-width;
