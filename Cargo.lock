@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "embed-resource",
  "i-slint-renderer-skia",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-hook"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde_json",
  "windows-sys 0.61.2",

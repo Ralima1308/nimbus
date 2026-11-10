@@ -29,7 +29,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAP
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
-    GWL_EXSTYLE, SM_CXSCREEN, STYLESTRUCT, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, SM_CXSCREEN, STYLESTRUCT, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_STYLECHANGING, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 mod agents;
@@ -119,6 +120,11 @@ thread_local! {
     /// The island holds Esc (hotkeys.rs): it steps back alone, and the poll
     /// leaves Esc to it.
     static ESC_HELD: Cell<bool> = const { Cell::new(false) };
+    /// The island, for centring it again when the screens change.
+    static ISLAND: RefCell<Option<slint::Weak<Island>>> = const { RefCell::new(None) };
+    /// Centres the island a moment after the screens changed, once winit
+    /// has taken the new scale.
+    static RECENTRE: Timer = Timer::default();
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -206,7 +212,32 @@ unsafe extern "system" fn keep_island_style(
         let style = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
         style.styleNew = island_ex_style(style.styleNew);
     }
+    // A screen plugged in or out, another resolution or primary screen, or
+    // another scale: centred again, after winit has handled it (not from
+    // inside its window procedure).
+    if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+        RECENTRE.with(|t| {
+            t.start(TimerMode::SingleShot, Duration::from_millis(150), || {
+                if let Some(ui) = ISLAND.with_borrow(|w| w.as_ref().and_then(|w| w.upgrade())) {
+                    centre_island(&ui);
+                }
+            })
+        });
+    }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Top centre of the primary screen. The window's width in pixels follows
+/// the scale, which counts only once winit has made the window: before, Slint
+/// says 1.0, and at 125 % the island stood 90 px right of the centre (the
+/// owner's laptop, 2026-11-10).
+fn centre_island(ui: &Island) {
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let panel_w = (PANEL_W * ui.window().scale_factor()).round() as i32;
+    let at = PhysicalPosition::new((screen_w - panel_w) / 2, 0);
+    if ui.window().position() != at {
+        ui.window().set_position(at);
+    }
 }
 
 fn save_note(ui: &Island) {
@@ -1142,10 +1173,9 @@ fn main() -> Result<(), slint::PlatformError> {
     draw_shape(&island);
     island.show()?;
 
-    // Top centre of the primary screen.
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let panel_w = (PANEL_W * island.window().scale_factor()) as i32;
-    island.window().set_position(PhysicalPosition::new((screen_w - panel_w) / 2, 0));
+    // Top centre of the primary screen, again once the window has its scale.
+    centre_island(&island);
+    ISLAND.set(Some(island.as_weak()));
 
     // Never in the taskbar or Alt+Tab, never takes the keyboard, and lets
     // clicks through until the pointer is over the island. winit makes the
@@ -1161,6 +1191,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         w.set_skip_taskbar(true);
         let _ = w.set_cursor_hittest(false);
+        centre_island(&ui);
         if let Ok(handle) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
                 let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
