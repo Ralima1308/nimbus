@@ -28,6 +28,8 @@ pub enum Key {
     Note,
     /// Do not disturb on without an end, or off (Coucou's Ctrl+Alt+F).
     DoNotDisturb,
+    /// The search bar comes up, or goes again (Alt+Space).
+    Search,
 }
 
 impl Key {
@@ -35,12 +37,13 @@ impl Key {
         match self {
             Key::Note => 2,
             Key::DoNotDisturb => 1,
+            Key::Search => 4,
         }
     }
 }
 
 /// A key with its modifiers. The key is a Windows virtual-key code: A–Z,
-/// 0–9 and F1–F24.
+/// 0–9, F1–F24 and Space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Combo {
     pub ctrl: bool,
@@ -51,6 +54,7 @@ pub struct Combo {
 }
 
 const VK_F1: u32 = 0x70;
+const VK_SPACE: u32 = 0x20;
 /// Slint's F1, as its key events carry it; F2–F24 follow.
 const SLINT_F1: u32 = 0xF704;
 
@@ -58,12 +62,16 @@ fn key_name(vk: u32) -> Option<String> {
     match vk {
         0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from),
         VK_F1..=0x87 => Some(format!("F{}", vk - VK_F1 + 1)),
+        VK_SPACE => Some("Space".into()),
         _ => None,
     }
 }
 
 fn key_from_name(name: &str) -> Option<u32> {
     let upper = name.to_ascii_uppercase();
+    if upper == "SPACE" || upper == " " {
+        return Some(VK_SPACE);
+    }
     if let Some(n) = upper.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) {
         return Some(VK_F1 + n - 1);
     }
@@ -78,6 +86,8 @@ impl Combo {
     pub const fn ctrl_alt(key: u8) -> Combo {
         Combo { ctrl: true, alt: true, shift: false, win: false, key: key as u32 }
     }
+
+    pub const ALT_SPACE: Combo = Combo { ctrl: false, alt: true, shift: false, win: false, key: VK_SPACE };
 
     /// A key event of the settings window: its text and modifiers. None for a
     /// key that cannot be a shortcut, or one without Ctrl, Alt or Win.
@@ -105,9 +115,14 @@ impl Combo {
         parts
     }
 
-    /// As the settings window shows it: "Strg + Alt + K".
+    /// As the settings window shows it: "Strg + Alt + K", "Alt + Leertaste".
     pub fn label(&self) -> String {
-        self.parts("Strg").join(" + ")
+        let mut parts = self.parts("Strg");
+        if self.key == VK_SPACE {
+            parts.pop();
+            parts.push("Leertaste".into());
+        }
+        parts.join(" + ")
     }
 
     /// As settings.json keeps it: "Ctrl+Alt+K".
@@ -161,6 +176,7 @@ const APPLY: u32 = WM_APP + 2;
 const ESCAPE: u32 = WM_APP + 3;
 /// Esc's id, next to the shortcuts' 1 and 2.
 const ESCAPE_ID: i32 = 3;
+
 
 /// Registers the bindings on a thread of their own. `sink` hears each press
 /// and how each registration went, on that thread.
@@ -252,6 +268,10 @@ mod tests {
             assert_eq!(Combo::parse(text).unwrap().to_text(), text);
         }
         assert_eq!(Combo::ctrl_alt(b'F').label(), "Strg + Alt + F");
+        assert_eq!(Combo::parse("Alt+Space"), Some(Combo::ALT_SPACE));
+        assert_eq!(Combo::ALT_SPACE.to_text(), "Alt+Space");
+        assert_eq!(Combo::ALT_SPACE.label(), "Alt + Leertaste");
+        assert_eq!(Combo::from_key_event(" ", false, true, false, false), Some(Combo::ALT_SPACE));
     }
 
     #[test]
@@ -260,7 +280,7 @@ mod tests {
         assert_eq!(Combo::parse("K"), None);
         assert_eq!(Combo::parse("Ctrl+Alt"), None);
         assert_eq!(Combo::parse("Ctrl+K+L"), None);
-        assert_eq!(Combo::parse("Ctrl+Space"), None);
+        assert_eq!(Combo::parse("Ctrl+Enter"), None);
     }
 
     #[test]

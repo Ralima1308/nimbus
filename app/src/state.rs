@@ -334,6 +334,9 @@ pub struct Model {
     /// The newest notification that came behind a card or the open note, and
     /// since when its close time counts.
     held: Option<(Notice, Instant)>,
+    /// The search bar is up under the island (Alt+Space): the island stays
+    /// folded on screen, the pointer does not open it.
+    searching: bool,
 }
 
 /// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
@@ -393,6 +396,7 @@ impl Model {
             notice_apps: HashSet::new(),
             notice: None,
             held: None,
+            searching: false,
         }
     }
 
@@ -659,10 +663,33 @@ impl Model {
         }
     }
 
+    /// The search bar comes up under the island: a hidden island comes back
+    /// folded, and it stays on screen until the bar goes.
+    pub fn open_search(&mut self) {
+        self.searching = true;
+        self.hide_at = None;
+        if self.view == View::Hidden {
+            self.view = View::Compact;
+        }
+    }
+
+    /// The search bar has gone: the island hides a minute later, unless the
+    /// pointer is on it.
+    pub fn close_search(&mut self, now: Instant) {
+        self.searching = false;
+        if self.view == View::Compact && !self.hovered {
+            self.hide_at = Some(now + HIDE_AFTER);
+        }
+    }
+
     /// Over the island, hidden or folded, it opens all the way. A
-    /// notification's card stays while the pointer is on it.
+    /// notification's card stays while the pointer is on it. Not while the
+    /// search bar is up: the island would grow over it.
     pub fn mouse_entered(&mut self) {
         self.hovered = true;
+        if self.searching {
+            return;
+        }
         self.hide_at = None;
         self.view = View::Open;
         if let Some(shown) = &mut self.notice {
@@ -696,7 +723,8 @@ impl Model {
             return;
         }
         self.view = View::Compact;
-        self.hide_at = Some(now + HIDE_AFTER);
+        // The search bar keeps it on screen.
+        self.hide_at = (!self.searching).then(|| now + HIDE_AFTER);
     }
 
     /// A hidden island comes back folded and hides again a minute later. One
@@ -1195,6 +1223,34 @@ mod tests {
         event(&mut m, "PostToolUse", "a", now + HIDE_AFTER);
         notification(&mut m, "Proceed?", now + HIDE_AFTER);
         assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn the_search_bar_brings_a_hidden_island_back_and_keeps_it() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        m.open_search();
+        assert_eq!(m.view(), View::Compact);
+        m.tick(now + HIDE_AFTER * 3);
+        assert_eq!(m.view(), View::Compact);
+        let later = now + HIDE_AFTER * 3;
+        m.close_search(later);
+        m.tick(later + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn the_pointer_does_not_open_the_island_while_the_search_bar_is_up() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_search();
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Compact);
+        m.close_search(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Compact, "the pointer is still on it");
     }
 
     #[test]

@@ -34,8 +34,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 mod agents;
+mod apps;
+mod calc;
 mod clock;
 mod config_file;
+mod files;
+mod finder;
 mod hotkeys;
 mod log;
 mod middle;
@@ -43,7 +47,9 @@ mod motion;
 mod music;
 mod note;
 mod notifications;
+mod pages;
 mod pipe;
+mod search;
 mod settings;
 mod state;
 mod tray;
@@ -63,7 +69,7 @@ thread_local! {
     /// The settings as loaded and changed since.
     static CONFIG: RefCell<settings::Settings> = RefCell::new(settings::Settings::default());
     /// Whether another app holds the note's and do not disturb's shortcuts.
-    static TAKEN: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    static TAKEN: Cell<[bool; 3]> = const { Cell::new([false; 3]) };
     /// The settings window, made once and shown from the tray.
     static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// The change the settings window shows: for which agent, installing or
@@ -314,7 +320,7 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             });
             window.on_record(|which| {
                 // The old shortcuts let go while a new one is pressed.
-                hotkeys::set(vec![(hotkeys::Key::Note, None), (hotkeys::Key::DoNotDisturb, None)]);
+                hotkeys::set(vec![(hotkeys::Key::Note, None), (hotkeys::Key::DoNotDisturb, None), (hotkeys::Key::Search, None)]);
                 with_settings_window(|w| w.set_recording(which));
             });
             window.on_cancel_record(|| {
@@ -323,16 +329,19 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             });
             window.on_key_captured(|text, ctrl, alt, shift, win| {
                 let Some(combo) = hotkeys::Combo::from_key_event(&text, ctrl, alt, shift, win) else { return false };
+                // 1 the note, 2 do not disturb, 3 the search bar; one combo serves one.
                 let which = SETTINGS.with_borrow(|s| s.as_ref().map(|w| w.get_recording()).unwrap_or(0));
-                let taken_by_other = CONFIG.with_borrow(|c| if which == 1 { c.dnd_key == combo } else { c.note_key == combo });
+                let taken_by_other = CONFIG.with_borrow(|c| {
+                    [(1, c.note_key), (2, c.dnd_key), (3, c.search_key)].iter().any(|(k, other)| *k != which && *other == combo)
+                });
                 if taken_by_other {
                     return false;
                 }
                 CONFIG.with_borrow_mut(|c| {
-                    if which == 1 {
-                        c.note_key = combo;
-                    } else {
-                        c.dnd_key = combo;
+                    match which {
+                        1 => c.note_key = combo,
+                        2 => c.dnd_key = combo,
+                        _ => c.search_key = combo,
                     }
                     settings::save(c);
                 });
@@ -489,15 +498,23 @@ fn show_shortcuts(window: &SettingsWindow) {
     CONFIG.with_borrow(|c| {
         window.set_note_keys(c.note_key.label().into());
         window.set_dnd_keys(c.dnd_key.label().into());
+        window.set_search_keys(c.search_key.label().into());
     });
-    let (note, dnd) = TAKEN.get();
+    let [note, dnd, search] = TAKEN.get();
     window.set_note_taken(note);
     window.set_dnd_taken(dnd);
+    window.set_search_taken(search);
 }
 
 /// The shortcuts as the settings have them, for the shortcuts' thread.
 fn bindings() -> Vec<(hotkeys::Key, Option<hotkeys::Combo>)> {
-    CONFIG.with_borrow(|c| vec![(hotkeys::Key::Note, Some(c.note_key)), (hotkeys::Key::DoNotDisturb, Some(c.dnd_key))])
+    CONFIG.with_borrow(|c| {
+        vec![
+            (hotkeys::Key::Note, Some(c.note_key)),
+            (hotkeys::Key::DoNotDisturb, Some(c.dnd_key)),
+            (hotkeys::Key::Search, Some(c.search_key)),
+        ]
+    })
 }
 
 /// "Einstellungen" in the tray, or a double-click on its icon.
@@ -834,6 +851,10 @@ fn apply(ui: &Island) {
     move_cards(ui, effects);
     sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));
+    // The island opens for a card or the note: the search bar goes.
+    if view == state::View::Open && search::is_up() {
+        search::put_away(ui);
+    }
     ui.set_state(FIXED.get().unwrap_or(orb_state(orb)));
     if motion::ticks(LAST_ORB.replace(orb), orb) && FIXED.get().is_none() && effects {
         let n = ui.get_orb_ticks() + 1;
@@ -1139,13 +1160,16 @@ fn main() -> Result<(), slint::PlatformError> {
             hotkeys::Event::Pressed(hotkeys::Key::DoNotDisturb) => act(&ui, |m, now| m.toggle_dnd(now)),
             hotkeys::Event::Pressed(hotkeys::Key::Note) => toggle_note(&ui),
             hotkeys::Event::Escape => step_back(&ui),
+            hotkeys::Event::Pressed(hotkeys::Key::Search) => search::toggle(&ui),
             hotkeys::Event::EscapeHeld(held) => ESC_HELD.set(held),
             hotkeys::Event::Registered(key, ok) => {
-                let (note, dnd) = TAKEN.get();
-                TAKEN.set(match key {
-                    hotkeys::Key::Note => (!ok, dnd),
-                    hotkeys::Key::DoNotDisturb => (note, !ok),
-                });
+                let mut taken = TAKEN.get();
+                taken[match key {
+                    hotkeys::Key::Note => 0,
+                    hotkeys::Key::DoNotDisturb => 1,
+                    hotkeys::Key::Search => 2,
+                }] = !ok;
+                TAKEN.set(taken);
                 with_settings_window(show_shortcuts);
             }
         });

@@ -6,6 +6,10 @@ import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-Medium.ttf";
 import "fonts/Inter-SemiBold.ttf";
 
+// The search bar's window (Alt+Space).
+import { SearchWindow, SearchRow } from "search.slint";
+export { SearchWindow, SearchRow }
+
 export enum OrbState { still, idle, working, waiting, error, finished }
 
 // The orb, drawn in a square of any size. The core is always white; the ring
@@ -611,7 +615,13 @@ export component Island inherits Window {
         background: root.picturing ? #00000001 : transparent;
     }
 
-    Rectangle {
+    // The neck between the island and the search bar's drop (search.rs),
+    // and where the island's bottom edge stands for it.
+    in property <string> neck-fill;
+    in property <string> neck-sides;
+    out property <length> island-bottom: body.y + body.height;
+
+    body := Rectangle {
         x: (root.width - root.island-w) / 2;
         y: root.shown ? -1px : -self.height - 2px;
         // Revealed with a slight spring, hidden with an ease-in.
@@ -1342,6 +1352,29 @@ export component Island inherits Window {
             animate opacity { duration: 220ms; }
         }
     }
+
+    // The neck lies over the island's key line, so the drop flows out of it.
+    if root.neck-fill != "" : Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.neck-fill;
+        fill: black;
+    }
+    if root.neck-sides != "" : Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.neck-sides;
+        stroke: #ffffff1c;
+        stroke-width: 1px;
+    }
 }
 
 // A switch of the settings window: Signalblau on, grey off.
@@ -1474,11 +1507,13 @@ export component SettingsWindow inherits Window {
     callback preview-write();
 
     // The shortcuts: their keys, whether another app holds them, and which
-    // one records (0 none, 1 the note, 2 do not disturb).
+    // one records (0 none, 1 the note, 2 do not disturb, 3 the search bar).
     in property <string> note-keys;
     in property <string> dnd-keys;
+    in property <string> search-keys;
     in property <bool> note-taken;
     in property <bool> dnd-taken;
+    in property <bool> search-taken;
     in-out property <int> recording;
     callback record(int);
     callback cancel-record();
@@ -1796,7 +1831,6 @@ export component SettingsWindow inherits Window {
                     }
                     SettingRow {
                         label: "Nicht stören";
-                        last: true;
                         dnd := ShortcutButton {
                             x: parent.width - self.width - 12px;
                             y: (parent.height - self.height) / 2;
@@ -1809,6 +1843,28 @@ export component SettingsWindow inherits Window {
                         }
                         if root.dnd-taken && root.recording != 2 : Text {
                             x: dnd.x - self.width - 10px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "Belegt";
+                            color: #ff8a84;
+                            font-size: 12px;
+                        }
+                    }
+                    SettingRow {
+                        label: "Suche";
+                        last: true;
+                        search := ShortcutButton {
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - self.height) / 2;
+                            keys: root.search-keys;
+                            recording: root.recording == 3;
+                            clicked => {
+                                keys.focus();
+                                root.record(3);
+                            }
+                        }
+                        if root.search-taken && root.recording != 3 : Text {
+                            x: search.x - self.width - 10px;
                             height: parent.height;
                             vertical-alignment: center;
                             text: "Belegt";

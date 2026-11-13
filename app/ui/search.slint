@@ -1,0 +1,275 @@
+// The search bar (Alt+Space, board "Nimbus · Suche"): a window of its own,
+// as wide as the island's, at the same place and lying just behind it, so
+// the drop that comes out of the island is hidden while it is still in it.
+// The neck between them is the island's (island.slint): it lies over the
+// island's key line. search.rs sets the bar's place and size frame by frame
+// (motion::search_bar), in px that match the island window's.
+//
+// Typing, the bar grows down into one body with the hits (board A): the
+// best hit on top, then each group under its label. Up and Down pick a hit,
+// as does the pointer, Enter or a click opens it.
+
+// One line of the list: the best hit (52 px), a group's label (24 px), a
+// hit (40 px) or the calculator's result (52 px); search.rs adds their
+// heights up the same way (`ROW_*`).
+export struct SearchRow {
+    kind: int,
+    title: string,
+    detail: string,
+    icon: image,
+    // A settings page: the sliders instead of an icon.
+    settings: bool,
+    // The hit's number, the best one 0; -1 for a label.
+    hit: int,
+}
+
+component Hit inherits Rectangle {
+    in property <SearchRow> line;
+    in property <bool> picked;
+    callback hovered();
+    callback clicked();
+    property <bool> best: root.line.kind == 0;
+    height: root.best ? 52px : 40px;
+    // Concentric with the body's 22 px corners, 6 px in.
+    border-radius: root.best ? 16px : 12px;
+    background: root.picked ? #3b9eff29 : transparent;
+    Rectangle {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: root.best ? 32px : 24px;
+        height: self.width;
+        border-radius: root.best ? 8px : 6px;
+        background: #2b2e34;
+        clip: true;
+        if !root.line.settings : Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.line.icon;
+        }
+        if root.line.settings : Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.58;
+            height: self.width;
+            viewbox-width: 14;
+            viewbox-height: 14;
+            commands: "M 2 4 L 12 4 M 2 10 L 12 10 M 5 2 L 5 6 M 9 8 L 9 12";
+            stroke: #c9ccd2;
+            stroke-width: 1.3px;
+        }
+    }
+    Text {
+        x: root.best ? 56px : 48px;
+        y: root.best ? 9px : 0;
+        width: parent.width - self.x - 12px - detail.width - 12px;
+        height: root.best ? 18px : parent.height;
+        text: root.line.title;
+        color: #f5f6f8;
+        font-size: root.best ? 14px : 13.5px;
+        font-weight: root.best ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.best : Text {
+        x: 56px;
+        y: 28px;
+        text: root.line.detail;
+        color: #9fb9d6;
+        font-size: 12px;
+    }
+    detail := Text {
+        x: parent.width - self.width - 12px;
+        height: parent.height;
+        width: self.preferred-width;
+        text: root.best ? (root.picked ? "Öffnen ↵" : "") : root.line.detail;
+        color: root.best ? #9fb9d6 : #8e939c;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    changed hovering => {
+        if self.hovering {
+            root.hovered();
+        }
+    }
+    property <bool> hovering: touch.has-hover;
+}
+
+export component SearchWindow inherits Window {
+    default-font-family: "Inter";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 720px;
+    height: 600px;
+    title: "Nimbus-Suche";
+
+    // The capsule's place and size (its height 44 at rest), and the list's
+    // height under it, as they move.
+    in property <length> bar-top;
+    in property <length> bar-w;
+    in property <length> bar-h;
+    in property <length> list-h;
+    // The field's content, 0 to 1.
+    in property <float> content;
+    in-out property <string> query;
+    in property <[SearchRow]> rows;
+    in property <int> picked;
+    // Nothing found for what is typed.
+    in property <bool> none;
+    callback edited();
+    callback escape();
+    callback step(int);
+    // A hit opens: its number (-1: the picked one), and Ctrl held.
+    callback open(int, bool);
+    callback hover(int);
+    // The field takes the keyboard (search.rs, once the window has it).
+    public function focus-field() {
+        field.focus();
+    }
+
+    // Always there and never invisible, so the field keeps its text and can
+    // take the focus while the drop is still 0 px (an invisible one cannot).
+    Rectangle {
+        x: (root.width - root.bar-w) / 2;
+        y: root.bar-top;
+        width: root.bar-w;
+        height: root.bar-h + root.list-h;
+        border-radius: min(self.height / 2, 22px);
+        background: black;
+        // The island's key line.
+        border-width: 1px;
+        border-color: #ffffff1c;
+        clip: true;
+        Rectangle {
+            y: 0;
+            height: root.bar-h;
+            opacity: root.content;
+            Path {
+                x: 18px;
+                y: (parent.height - 16px) / 2;
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 6.8 1.5 A 5.3 5.3 0 1 1 6.79 1.5 Z M 10.6 10.6 L 14.5 14.5";
+                stroke: #9398a1;
+                stroke-width: 1.6px;
+            }
+            if field.text == "" : Text {
+                x: 46px;
+                width: parent.width - 64px;
+                height: parent.height;
+                text: "Suchen";
+                color: #6b7079;
+                font-size: 16px;
+                vertical-alignment: center;
+            }
+            FocusScope {
+                x: 46px;
+                width: parent.width - 64px;
+                height: parent.height;
+                // Before the field, which would take Up, Down and Enter itself.
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.escape();
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.step(-1);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.step(1);
+                        return accept;
+                    }
+                    if event.text == Key.Return {
+                        root.open(-1, event.modifiers.control);
+                        return accept;
+                    }
+                    reject
+                }
+                field := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.query;
+                    color: #f5f6f8;
+                    selection-background-color: #3b9eff66;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { root.edited(); }
+                }
+            }
+        }
+        if root.list-h > 0 : Rectangle {
+            y: root.bar-h;
+            height: 1px;
+            background: #1c1e22;
+        }
+        if root.list-h > 0 : VerticalLayout {
+            y: root.bar-h + 1px;
+            height: self.preferred-height;
+            padding: 6px;
+            spacing: 2px;
+            opacity: root.content;
+            if root.none : HorizontalLayout {
+                height: 40px;
+                padding-left: 14px;
+                Text {
+                    text: "Keine Treffer für „" + root.query + "“";
+                    color: #8e939c;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                }
+            }
+            for row in root.rows : Rectangle {
+                height: row.kind == 1 ? 24px : row.kind == 2 ? 40px : 52px;
+                if row.kind == 1 : Text {
+                    x: 12px;
+                    height: parent.height - 4px;
+                    text: row.title;
+                    color: #8e939c;
+                    font-size: 11px;
+                    font-weight: 600;
+                    letter-spacing: 1.1px;
+                    vertical-alignment: bottom;
+                }
+                if row.kind == 3 : Rectangle {
+                    border-radius: 16px;
+                    background: #3b9eff29;
+                    Text {
+                        x: 14px;
+                        text: row.title;
+                        color: #f5f6f8;
+                        font-size: 22px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                    Text {
+                        x: parent.width - self.width - 14px;
+                        width: self.preferred-width;
+                        height: parent.height;
+                        text: "Kopieren ↵";
+                        color: #9fb9d6;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { root.open(0, false); }
+                    }
+                }
+                if row.kind == 0 || row.kind == 2 : Hit {
+                    width: parent.width;
+                    line: row;
+                    picked: row.hit == root.picked;
+                    hovered => { root.hover(row.hit); }
+                    clicked => { root.open(row.hit, false); }
+                }
+            }
+        }
+    }
+}
