@@ -11,8 +11,10 @@ text (the owner, 2026-11-07: "als würde man sie runterskalieren"). Every
 change is marked `Nimbus`:
 
 - `lib.rs`: the module `lcd_text`, where the app sets the subpixel order
-  (`lcd_text::set`); grey until it does.
-- `software_surface.rs`: the surface tells Skia that order (`SurfaceProps`).
+  (`lcd_text::set`); grey until it does. And the system's text contrast and
+  gamma (`lcd_text::set_tone`); Skia's own (0.5, sRGB's curve) until it does.
+- `software_surface.rs`: the surface tells Skia that order and tone
+  (`SurfaceProps`).
 - `itemrenderer.rs`: glyphs ask for subpixel edges (`Font::set_edging`).
 
 On a Slint update: copy the new version of the crate here (without

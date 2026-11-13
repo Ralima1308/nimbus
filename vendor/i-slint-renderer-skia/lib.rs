@@ -46,7 +46,7 @@ mod itemrenderer;
 /// ask for subpixel edges. Skia falls back to grey on its own where that
 /// cannot work (in a translucent layer, so during a fade).
 pub mod lcd_text {
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
     /// The order of the colour subpixels from left to right.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,21 @@ pub mod lcd_text {
     }
 
     static ORDER: AtomicU8 = AtomicU8::new(0);
+    /// Text contrast and gamma as the bits of an f32; Skia's own until set.
+    const UNSET: u32 = u32::MAX;
+    static CONTRAST: AtomicU32 = AtomicU32::new(UNSET);
+    static GAMMA: AtomicU32 = AtomicU32::new(UNSET);
+
+    /// The system's text contrast and gamma (DirectWrite's rendering
+    /// parameters) in place of Skia's own (0.5, sRGB's curve), from the next
+    /// frame on. Kept within what Skia takes.
+    pub fn set_tone(contrast: f32, gamma: f32) {
+        use skia_safe::SurfaceProps as P;
+        let contrast = contrast.clamp(P::MIN_CONTRAST_INCLUSIVE, P::MAX_CONTRAST_INCLUSIVE);
+        let gamma = gamma.clamp(P::MIN_GAMMA_INCLUSIVE, P::MAX_GAMMA_EXCLUSIVE - 0.01);
+        CONTRAST.store(contrast.to_bits(), Ordering::Relaxed);
+        GAMMA.store(gamma.to_bits(), Ordering::Relaxed);
+    }
 
     /// Subpixel edges in this order from the next frame on, or grey ones.
     pub fn set(order: Option<Order>) {
@@ -75,7 +90,18 @@ pub mod lcd_text {
             2 => skia_safe::PixelGeometry::BGRH,
             _ => skia_safe::PixelGeometry::Unknown,
         };
-        skia_safe::SurfaceProps::new(skia_safe::SurfacePropsFlags::default(), geometry)
+        let flags = skia_safe::SurfacePropsFlags::default();
+        let (contrast, gamma) = (CONTRAST.load(Ordering::Relaxed), GAMMA.load(Ordering::Relaxed));
+        if contrast == UNSET || gamma == UNSET {
+            skia_safe::SurfaceProps::new(flags, geometry)
+        } else {
+            skia_safe::SurfaceProps::new_with_text_properties(
+                flags,
+                geometry,
+                f32::from_bits(contrast),
+                f32::from_bits(gamma),
+            )
+        }
     }
 
     pub(crate) fn edging() -> skia_safe::font::Edging {

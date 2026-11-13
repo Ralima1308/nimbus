@@ -795,7 +795,25 @@ fn text_edges() {
     let cleartype = read(SPI_GETFONTSMOOTHING).is_some_and(|on| on != 0) && read(SPI_GETFONTSMOOTHINGTYPE) == Some(2);
     let order = cleartype.then(|| if read(SPI_GETFONTSMOOTHINGORIENTATION) == Some(0) { Order::Bgr } else { Order::Rgb });
     lcd_text::set(order);
-    log::line(format!("text edges: {}", order.map_or("grey".to_string(), |o| format!("ClearType {o:?}"))));
+    // With ClearType, its contrast and gamma as well, as DirectWrite has them.
+    let tone = order.and_then(|_| directwrite_tone());
+    if let Some((contrast, gamma)) = tone {
+        lcd_text::set_tone(contrast, gamma);
+    }
+    let tone = tone.map_or(String::new(), |(contrast, gamma)| format!(", contrast {contrast}, gamma {gamma}"));
+    log::line(format!("text edges: {}{tone}", order.map_or("grey".to_string(), |o| format!("ClearType {o:?}"))));
+}
+
+/// The text contrast and gamma Windows draws ClearType text with: DirectWrite's
+/// default rendering parameters (the ClearType tuner's values, 0.5 and 1.8
+/// where it never ran).
+fn directwrite_tone() -> Option<(f32, f32)> {
+    use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory};
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        let params = factory.CreateRenderingParams().ok()?;
+        Some((params.GetEnhancedContrast(), params.GetGamma()))
+    }
 }
 
 /// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
