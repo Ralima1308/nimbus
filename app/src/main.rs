@@ -41,6 +41,7 @@ mod config_file;
 mod files;
 mod finder;
 mod hotkeys;
+mod instance;
 mod log;
 mod middle;
 mod motion;
@@ -833,6 +834,22 @@ fn directwrite_tone() -> Option<(f32, f32)> {
     }
 }
 
+/// Game mode: a full-screen app is in front, as Windows tells it to hold back
+/// its own notifications. That covers games in full screen and in borderless
+/// windowed full screen, also full-screen videos and presentations (the
+/// owner, 2026-11-15: a game's hidden pointer kept opening the island).
+/// Measured with Fortnite in windowed full screen: busy the whole time it was
+/// in front; its pointer was hidden only a third of the time and never
+/// clipped, so neither of those tells a game.
+fn game_in_front() -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    let mut state = 0;
+    let read = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
+    read && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+}
+
 /// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
 /// off, nothing on the island moves (board "Nimbus · Bewegung, verfeinert", 8).
 /// Read once at every apply (and by the clock each minute), so a change there
@@ -1081,6 +1098,11 @@ fn package_identity() -> Option<String> {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    // One Nimbus per session: started again, the running one shows itself.
+    let Some(first) = instance::claim() else {
+        log::line("started again: the running Nimbus shows itself, this one quits");
+        return Ok(());
+    };
     let identity = package_identity();
     IDENTITY.set(identity.is_some());
     log::line(match identity {
@@ -1255,17 +1277,32 @@ fn main() -> Result<(), slint::PlatformError> {
         let over = Rc::new(Cell::new(false));
         let esc_down = Cell::new(false);
         let esc_wanted = Cell::new(false);
+        let ticks = Cell::new(0u32);
+        let game = Cell::new(false);
         poll.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut p = POINT { x: 0, y: 0 };
             if unsafe { GetCursorPos(&mut p) } == 0 {
                 return;
             }
+            // Game mode, read about once a second (game_in_front).
+            if ticks.replace(ticks.get().wrapping_add(1)) % 60 == 0 {
+                let now_game = game_in_front();
+                if game.replace(now_game) != now_game {
+                    log::line(if now_game { "game mode on: a full-screen app is in front" } else { "game mode off" });
+                }
+            }
             let at = ui.window().position();
             let scale = ui.window().scale_factor();
             let (x, y) = ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale);
             let (w, h) = if ui.get_open() { (640.0, ui.get_open_h()) } else { (288.0, 32.0) };
-            let inside = x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
+            // In game mode the pointer never counts as over the island (the
+            // note with the keyboard aside, which a shortcut brought up): it
+            // does not open, and clicks go through to the game.
+            let inside = x >= (PANEL_W - w) / 2.0
+                && x <= (PANEL_W + w) / 2.0
+                && (0.0..=h).contains(&y)
+                && (!game.get() || NOTE_KEYS.get());
             let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
             // Whether the island is the window in front: asked only while the
             // note has the keyboard, the one time it counts.
@@ -1322,6 +1359,16 @@ fn main() -> Result<(), slint::PlatformError> {
 
     pipe::start(move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| on_hook(&ui, event));
+    });
+
+    // Started again from the Start menu: the island shows that it is there.
+    let weak_again = island.as_weak();
+    first.listen(move || {
+        let _ = weak_again.upgrade_in_event_loop(|ui| {
+            log::line("started again: island shown");
+            MODEL.with_borrow_mut(|m| m.started_again(Instant::now()));
+            apply(&ui);
+        });
     });
 
     // Windows notifications, from the listener's thread to the UI thread.

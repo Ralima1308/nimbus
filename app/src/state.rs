@@ -727,6 +727,20 @@ impl Model {
         self.hide_at = (!self.searching).then(|| now + HIDE_AFTER);
     }
 
+    /// Nimbus was started again (the Start menu while it runs): the island
+    /// shows that it is there. A hidden one comes back folded, also under do
+    /// not disturb, as it was asked for; a folded one starts its minute anew.
+    pub fn started_again(&mut self, now: Instant) {
+        match self.view {
+            View::Hidden => {
+                self.view = View::Compact;
+                self.hide_at = Some(now + HIDE_AFTER);
+            }
+            View::Compact if self.hide_at.is_some() => self.hide_at = Some(now + HIDE_AFTER),
+            _ => {}
+        }
+    }
+
     /// A hidden island comes back folded and hides again a minute later. One
     /// that is on screen keeps its countdown.
     fn reveal(&mut self, now: Instant) {
@@ -1211,6 +1225,37 @@ mod tests {
             m.tick(later + HIDE_AFTER);
             assert_eq!(m.view(), View::Hidden, "{name}");
         }
+    }
+
+    #[test]
+    fn started_again_a_hidden_island_comes_back_folded_for_a_minute() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Endless, now);
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        let later = now + HIDE_AFTER * 2;
+        m.started_again(later);
+        assert_eq!(m.view(), View::Compact, "also under do not disturb");
+        m.tick(later + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn started_again_a_folded_island_starts_its_minute_anew_and_an_open_one_stays() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_left(now);
+        let later = now + HIDE_AFTER / 2;
+        m.started_again(later);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Compact);
+        m.tick(later + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.mouse_entered();
+        m.started_again(later);
+        assert_eq!(m.view(), View::Open);
     }
 
     #[test]
