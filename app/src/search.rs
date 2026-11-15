@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
+use crate::files::Names;
 use crate::finder::{self, Entry};
 use crate::{Island, SearchRow, SearchWindow, apps, calc, files, log, motion, pages};
 
@@ -471,8 +472,9 @@ fn find() {
     show_rows(lines, none);
 }
 
-/// Asks the index for `typed` once typing has paused; the hits follow when
-/// it answers, if that is still what is typed.
+/// Asks the index for `typed` once typing has paused: names that start with
+/// it, then names that hold it, which come in after them. The hits follow
+/// each answer, if that is still what is typed.
 fn ask_index(typed: String) {
     FILE_WAIT.with(|t| {
         t.start(TimerMode::SingleShot, FILE_PAUSE, move || {
@@ -483,30 +485,40 @@ fn ask_index(typed: String) {
             }
             let _ = std::thread::Builder::new().name("nimbus-files".into()).spawn(move || {
                 apps::com();
-                let found = files::search(&typed, FILE_LIMIT).map_err(|e| e.to_string());
-                let _ = slint::invoke_from_event_loop(move || {
-                    let now = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.get_query().trim().to_string())).unwrap_or_default();
-                    if !is_up() || now != typed {
-                        return;
-                    }
-                    match found {
-                        Ok(found) => FILES.set((typed, found)),
-                        Err(err) => {
-                            log::line(format!("search: the index did not answer: {err}"));
-                            FILES.set((typed, Vec::new()));
+                let mut found: Vec<Entry> = Vec::new();
+                for names in [Names::Starting, Names::Containing] {
+                    match files::search(&typed, names, FILE_LIMIT) {
+                        Ok(more) => {
+                            for e in more {
+                                if !found.iter().any(|f| f.target == e.target) {
+                                    found.push(e);
+                                }
+                            }
                         }
+                        Err(err) => log::line(format!("search: the index did not answer: {err}")),
                     }
-                    let picked = PICKED.get();
-                    find();
-                    // The files come in under the hits on show: what was picked stays.
-                    let n = HITS.with_borrow(|h| h.len());
-                    if picked < n {
-                        pick(picked);
-                    }
-                });
+                    let (typed, found) = (typed.clone(), found.clone());
+                    let _ = slint::invoke_from_event_loop(move || show_files(typed, found));
+                }
             });
         })
     });
+}
+
+/// The index's files for `typed` come in, if that is still what is typed,
+/// under the hits on show: what was picked stays.
+fn show_files(typed: String, found: Vec<Entry>) {
+    let now = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.get_query().trim().to_string())).unwrap_or_default();
+    if !is_up() || now != typed {
+        return;
+    }
+    FILES.set((typed, found));
+    let picked = PICKED.get();
+    find();
+    let n = HITS.with_borrow(|h| h.len());
+    if picked < n {
+        pick(picked);
+    }
 }
 
 /// What the shell opens for a hit, and draws its icon from.

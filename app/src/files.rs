@@ -1,8 +1,10 @@
 // The files and folders the search bar finds: asked of the Windows Search
 // index (WinRT's file query with the indexer only, over the user's profile),
 // on a thread of its own, once typing pauses. Nimbus keeps no index itself.
-// Names that start with what is typed: about 0.3 s on the laptop, where
-// "contains" took twice as long (2026-11-13).
+// Names that start with what is typed come first (about 0.3 s on the laptop,
+// 2026-11-13), then names that hold it anywhere ("bericht" finds
+// "Wochenbericht.pdf"; about 60 ms on the PC, 2026-11-15). Asked apart, so
+// that names holding it cannot crowd out those starting with it.
 
 use windows::Storage::Search::{FolderDepth, IndexerOption, QueryOptions};
 use windows::Storage::{StorageFolder, StorageItemTypes};
@@ -10,9 +12,16 @@ use windows::core::HSTRING;
 
 use crate::finder::{Entry, Group};
 
-/// The files and folders whose names start with `query`, at most `limit`,
-/// from the index. The detail is the folder each one is in.
-pub fn search(query: &str, limit: u32) -> windows::core::Result<Vec<Entry>> {
+/// How a name matches what is typed.
+#[derive(Clone, Copy, Debug)]
+pub enum Names {
+    Starting,
+    Containing,
+}
+
+/// The files and folders whose names start with `query` or hold it, at most
+/// `limit`, from the index. The detail is the folder each one is in.
+pub fn search(query: &str, names: Names, limit: u32) -> windows::core::Result<Vec<Entry>> {
     let query = query.trim().replace('"', "");
     if query.is_empty() {
         return Ok(Vec::new());
@@ -22,8 +31,13 @@ pub fn search(query: &str, limit: u32) -> windows::core::Result<Vec<Entry>> {
     let options = QueryOptions::new()?;
     options.SetFolderDepth(FolderDepth::Deep)?;
     options.SetIndexerOption(IndexerOption::OnlyUseIndexer)?;
-    // Names only, not what the files hold (Advanced Query Syntax).
-    options.SetUserSearchFilter(&HSTRING::from(format!("System.FileName:~<\"{query}\"")))?;
+    // Names only, not what the files hold (Advanced Query Syntax: ~< starts
+    // with, ~~ holds).
+    let op = match names {
+        Names::Starting => "~<",
+        Names::Containing => "~~",
+    };
+    options.SetUserSearchFilter(&HSTRING::from(format!("System.FileName:{op}\"{query}\"")))?;
     let items = folder.CreateItemQueryWithOptions(&options)?.GetItemsAsync(0, limit)?.join()?;
     let mut found = Vec::new();
     for item in items {
@@ -49,9 +63,9 @@ mod tests {
     #[ignore]
     fn files_from_the_index() {
         crate::apps::com();
-        for q in ["rech", "rech", "nimbus"] {
+        for (q, names) in [("rech", Names::Starting), ("rech", Names::Starting), ("bericht", Names::Containing)] {
             let start = std::time::Instant::now();
-            let found = search(q, 8);
+            let found = search(q, names, 8);
             println!("{q}: {:?} in {:?}", found.as_ref().map(|f| f.iter().map(|e| (&e.name, &e.detail)).collect::<Vec<_>>()), start.elapsed());
         }
     }

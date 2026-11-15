@@ -30,6 +30,12 @@ pub struct Settings {
     /// The apps whose notifications come up, by AppUserModelId, with the name
     /// Windows gives them (for the list while Windows does not report them).
     pub notification_apps: BTreeMap<String, String>,
+    /// A dot for the microphone and the camera in use ("Mikrofon und Kamera
+    /// anzeigen"), the power line ("Akku anzeigen"), and a finished
+    /// download's card ("Downloads anzeigen"). All on at first.
+    pub show_capture: bool,
+    pub show_power: bool,
+    pub show_downloads: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +47,9 @@ impl Default for Settings {
             search_key: Combo::ALT_SPACE,
             notifications: false,
             notification_apps: BTreeMap::new(),
+            show_capture: true,
+            show_power: true,
+            show_downloads: true,
         }
     }
 }
@@ -68,6 +77,9 @@ pub fn parse(text: &str) -> Settings {
             .flatten()
             .filter_map(|(id, name)| Some((id.clone(), name.as_str()?.to_string())))
             .collect(),
+        show_capture: value.get("showCapture").and_then(Value::as_bool).unwrap_or(defaults.show_capture),
+        show_power: value.get("showPower").and_then(Value::as_bool).unwrap_or(defaults.show_power),
+        show_downloads: value.get("showDownloads").and_then(Value::as_bool).unwrap_or(defaults.show_downloads),
     }
 }
 
@@ -81,6 +93,9 @@ pub fn to_json(settings: &Settings) -> String {
         },
         "notifications": settings.notifications,
         "notificationApps": settings.notification_apps,
+        "showCapture": settings.show_capture,
+        "showPower": settings.show_power,
+        "showDownloads": settings.show_downloads,
     });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
@@ -176,6 +191,8 @@ mod tests {
         assert_eq!(parse(&to_json(&s)), s);
         let apps = BTreeMap::from([("MSTeams_8wekyb3d8bbwe!MSTeams".to_string(), "Microsoft Teams".to_string())]);
         let s = Settings { notifications: true, notification_apps: apps, ..Settings::default() };
+        assert_eq!(parse(&to_json(&s)), s);
+        let s = Settings { show_capture: false, show_power: false, show_downloads: false, ..Settings::default() };
         assert_eq!(parse(&to_json(&s)), s);
     }
 

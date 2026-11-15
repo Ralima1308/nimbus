@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use crate::motion::bezier;
-use crate::state::Orb;
+use crate::state::{Orb, Power};
 
 // The slide, refined after Apple's guidelines (board "Nimbus · Bewegung,
 // verfeinert", the owner's pick 2026-11-05), in ms: the old content goes
@@ -47,6 +47,8 @@ pub enum Content {
     Song(String),
     /// Do not disturb: the minutes left ("24 min"), empty without an end.
     Dnd(String),
+    /// Plugged in or out, or the energy saver on, for a few seconds.
+    Power(Power),
 }
 
 /// How the middle changes.
@@ -76,7 +78,7 @@ pub fn change(from: &Content, to: &Content, back: bool) -> Option<Change> {
         (Content::Clock(a), Content::Clock(b)) => turn_order(a, b).map(Change::Roll).unwrap_or(Change::Cut),
         (Content::Session(..), Content::Session(..)) => Change::Fade,
         (Content::Song(_), Content::Song(_)) => Change::Slide { back },
-        (Content::Dnd(_), Content::Dnd(_)) => Change::Cut,
+        (Content::Dnd(_), Content::Dnd(_)) | (Content::Power(_), Content::Power(_)) => Change::Cut,
         _ => Change::Slide { back: false },
     })
 }

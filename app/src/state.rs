@@ -31,6 +31,11 @@ pub const CLICK_GUARD: Duration = Duration::from_millis(600);
 /// How long a notification's card stays open (Coucou's notificationCloseInterval,
 /// 3 s by default, the owner's pick in Coucou 0.7.29).
 pub const NOTICE_FOR: Duration = Duration::from_secs(3);
+/// A finished download's card stays longer: it asks "Verwerfen" or "Öffnen"
+/// (the owner, 2026-11-15).
+pub const DOWNLOAD_FOR: Duration = Duration::from_secs(8);
+/// How long the power line stands in the folded middle.
+pub const POWER_FOR: Duration = Duration::from_secs(4);
 
 /// Agents whose permission requests the relay waits on (hook/src/reply.rs
 /// `takes_decisions`; Claude's desktop app runs the same hooks as Claude Code).
@@ -113,6 +118,38 @@ pub struct Notice {
     pub app: String,
     pub title: String,
     pub body: String,
+    /// A finished download (downloads.rs): the file's path. Its card asks
+    /// "Verwerfen" or "Öffnen" and stays `DOWNLOAD_FOR`.
+    pub file: Option<String>,
+}
+
+impl Notice {
+    /// How long its card stands before the island folds.
+    pub fn close_time(&self) -> Duration {
+        if self.file.is_some() { DOWNLOAD_FOR } else { NOTICE_FOR }
+    }
+}
+
+/// What uses the microphone and the camera now, by the apps' names
+/// (capture.rs). The folded island shows a dot for each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Capture {
+    pub mic: Vec<String>,
+    pub cam: Vec<String>,
+}
+
+/// What Windows reported of the power (power.rs), for the folded middle, with
+/// the battery's percentage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Power {
+    /// Plugged in and charging.
+    Charging(u8),
+    /// Plugged in, not charging (full, or held at a limit).
+    Plugged(u8),
+    /// Unplugged.
+    Battery(u8),
+    /// Windows turned the energy saver on.
+    Saver(u8),
 }
 
 /// The notification card on screen.
@@ -122,6 +159,9 @@ pub struct ShownNotice {
     pub more: u32,
     /// When the island folds; None while the pointer is on it.
     until: Option<Instant>,
+    /// When it came up: a download's buttons take no click in its first
+    /// moment (`CLICK_GUARD`).
+    shown_at: Instant,
 }
 
 fn agent_name(tag: &str) -> &'static str {
@@ -337,6 +377,9 @@ pub struct Model {
     /// The search bar is up under the island (Alt+Space): the island stays
     /// folded on screen, the pointer does not open it.
     searching: bool,
+    capture: Capture,
+    /// The power line and until when it stands.
+    power: Option<(Power, Instant)>,
 }
 
 /// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
@@ -350,12 +393,14 @@ pub enum Dnd {
 }
 
 /// What stands in the middle of the folded island: do not disturb first (the
-/// board "Nimbus · Notiz und Nicht stören"), then the session's line, then the
-/// song that plays, then the clock (board "Nimbus · Musik", E1).
+/// board "Nimbus · Notiz und Nicht stören"), then the power line for its few
+/// seconds, then the session's line, then the song that plays, then the clock
+/// (board "Nimbus · Musik", E1).
 #[derive(Debug, PartialEq)]
 pub enum Folded {
     /// The minutes left, None without an end.
     Dnd(Option<u64>),
+    Power(Power),
     Session(Orb, String),
     Song(String),
     Clock,
@@ -397,6 +442,8 @@ impl Model {
             notice: None,
             held: None,
             searching: false,
+            capture: Capture::default(),
+            power: None,
         }
     }
 
@@ -440,7 +487,20 @@ impl Model {
     /// its card, or waits behind Claude's card or the open note (the newest
     /// only). Do not disturb drops it: Windows keeps it in its centre.
     pub fn on_notice(&mut self, notice: Notice, now: Instant) {
-        if !self.notices_on || !self.notice_apps.contains(&notice.app_id) || self.dnd != Dnd::Off {
+        if !self.notices_on || !self.notice_apps.contains(&notice.app_id) {
+            return;
+        }
+        self.take_notice(notice, now);
+    }
+
+    /// A finished download (main.rs passes only those it is to show): its
+    /// card as a notification's, with "Verwerfen" and "Öffnen".
+    pub fn on_download(&mut self, notice: Notice, now: Instant) {
+        self.take_notice(notice, now);
+    }
+
+    fn take_notice(&mut self, notice: Notice, now: Instant) {
+        if self.dnd != Dnd::Off {
             return;
         }
         if self.card.is_some() || self.note_open {
@@ -454,8 +514,8 @@ impl Model {
     /// on. Its close time starts now, or once the pointer has left.
     fn show_notice(&mut self, notice: Notice, now: Instant) {
         let more = self.notice.as_ref().map_or(0, |shown| shown.more + 1);
-        let until = (!self.hovered).then(|| now + NOTICE_FOR);
-        self.notice = Some(ShownNotice { notice, more, until });
+        let until = (!self.hovered).then(|| now + notice.close_time());
+        self.notice = Some(ShownNotice { notice, more, until, shown_at: now });
         self.view = View::Open;
         self.hide_at = None;
     }
@@ -467,7 +527,7 @@ impl Model {
             return;
         }
         let Some((notice, since)) = self.held.take() else { return };
-        if now.saturating_duration_since(since) <= NOTICE_FOR {
+        if now.saturating_duration_since(since) <= notice.close_time() {
             self.show_notice(notice, now);
         }
     }
@@ -480,10 +540,54 @@ impl Model {
     /// What is left of the card's close time, from 1 to 0, for the bar that
     /// drains under it; 1 while the pointer holds it.
     pub fn notice_left(&self, now: Instant) -> f32 {
-        match self.notice_until() {
-            Some(until) => until.saturating_duration_since(now).as_secs_f32() / NOTICE_FOR.as_secs_f32(),
-            None => 1.0,
+        match (&self.notice, self.notice_until()) {
+            (Some(shown), Some(until)) => {
+                until.saturating_duration_since(now).as_secs_f32() / shown.notice.close_time().as_secs_f32()
+            }
+            _ => 1.0,
         }
+    }
+
+    /// "Verwerfen" (false) or "Öffnen" (true) on a download's card: the card
+    /// goes, and the island folds unless the pointer is on it. The file to
+    /// open, if it was "Öffnen". Nothing in the card's first moment. The file
+    /// is never deleted.
+    pub fn end_download(&mut self, open: bool, now: Instant) -> Option<String> {
+        let shown = self.notice.as_ref()?;
+        if shown.notice.file.is_none() || now.saturating_duration_since(shown.shown_at) < CLICK_GUARD {
+            return None;
+        }
+        let file = self.notice.take().and_then(|shown| shown.notice.file);
+        if !self.hovered {
+            self.fold(now);
+        }
+        if open { file } else { None }
+    }
+
+    /// The apps that use the microphone and the camera changed. One starting
+    /// to (none before) brings a hidden island back folded, with its minute.
+    pub fn set_capture(&mut self, capture: Capture, now: Instant) {
+        let starts = (self.capture.mic.is_empty() && !capture.mic.is_empty())
+            || (self.capture.cam.is_empty() && !capture.cam.is_empty());
+        self.capture = capture;
+        if starts {
+            self.reveal(now);
+        }
+    }
+
+    pub fn capture(&self) -> &Capture {
+        &self.capture
+    }
+
+    /// Plugged in or out, or the energy saver on: the line stands in the
+    /// folded middle for `POWER_FOR` and brings a hidden island back. Not
+    /// under do not disturb.
+    pub fn on_power(&mut self, power: Power, now: Instant) {
+        if self.dnd != Dnd::Off {
+            return;
+        }
+        self.power = Some((power, now + POWER_FOR));
+        self.reveal(now);
     }
 
     /// The card's close time runs: when the island folds.
@@ -545,6 +649,11 @@ impl Model {
     pub fn folded(&self, now: Instant) -> Folded {
         if self.dnd != Dnd::Off {
             return Folded::Dnd(self.dnd_minutes(now));
+        }
+        if let Some((power, until)) = self.power {
+            if until > now {
+                return Folded::Power(power);
+            }
         }
         if let Some((orb, line)) = self.line() {
             return Folded::Session(orb, line);
@@ -632,6 +741,7 @@ impl Model {
             .chain(self.hide_at)
             .chain(self.dnd_minute_at)
             .chain(self.notice_until())
+            .chain(self.power.map(|(_, until)| until))
             .min()
     }
 
@@ -649,6 +759,9 @@ impl Model {
                 s.idle_at = None;
                 s.orb = Orb::Idle;
             }
+        }
+        if self.power.is_some_and(|(_, until)| until <= now) {
+            self.power = None;
         }
         if self.hide_at.is_some_and(|at| at <= now) {
             self.hide_at = None;
@@ -710,7 +823,7 @@ impl Model {
             Some(card) if !card.folded => {}
             Some(_) => self.view = View::Compact,
             None => match &mut self.notice {
-                Some(shown) => shown.until = Some(now + NOTICE_FOR),
+                Some(shown) => shown.until = Some(now + shown.notice.close_time()),
                 None => self.fold(now),
             },
         }
@@ -1982,7 +2095,7 @@ mod tests {
     }
 
     fn notice(app_id: &str, title: &str) -> Notice {
-        Notice { app_id: app_id.into(), app: "Mail".into(), title: title.into(), body: String::new() }
+        Notice { app_id: app_id.into(), app: "Mail".into(), title: title.into(), body: String::new(), file: None }
     }
 
     /// Notifications on, from the app "mail".
@@ -2196,5 +2309,137 @@ mod tests {
         m.set_dnd(Dnd::Endless, now);
         m.set_dnd(Dnd::Off, now);
         assert!(m.notice().is_none());
+    }
+
+    fn download(name: &str) -> Notice {
+        Notice {
+            app_id: String::new(),
+            app: "Downloads".into(),
+            title: name.into(),
+            body: "Download fertig".into(),
+            file: Some(format!("C:\\Downloads\\{name}")),
+        }
+    }
+
+    #[test]
+    fn a_download_stands_eight_seconds_and_hover_gives_it_them_again() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.on_download(download("a.zip"), now);
+        assert_eq!(m.view(), View::Open);
+        assert_eq!(m.next_deadline(), Some(now + DOWNLOAD_FOR));
+        assert_eq!(m.notice_left(now + DOWNLOAD_FOR / 2), 0.5);
+        m.mouse_entered();
+        assert_eq!(m.notice_left(now + DOWNLOAD_FOR * 2), 1.0);
+        let left = now + DOWNLOAD_FOR * 2;
+        m.mouse_left(left);
+        assert_eq!(m.next_deadline(), Some(left + DOWNLOAD_FOR));
+        m.tick(left + DOWNLOAD_FOR);
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn a_download_needs_no_notification_switch_but_keeps_to_do_not_disturb() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Endless, now);
+        m.on_download(download("a.zip"), now);
+        assert!(m.notice().is_none());
+        m.set_dnd(Dnd::Off, now);
+        m.on_download(download("a.zip"), now);
+        assert!(m.notice().is_some());
+    }
+
+    #[test]
+    fn opening_or_dropping_a_download_takes_no_click_in_its_first_moment() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.on_download(download("a.zip"), now);
+        assert_eq!(m.end_download(true, now + CLICK_GUARD - Duration::from_millis(1)), None);
+        assert!(m.notice().is_some());
+        assert_eq!(m.end_download(true, now + CLICK_GUARD), Some("C:\\Downloads\\a.zip".into()));
+        assert!(m.notice().is_none());
+        assert_eq!(m.view(), View::Compact);
+        m.on_download(download("b.zip"), now);
+        assert_eq!(m.end_download(false, now + CLICK_GUARD), None, "Verwerfen opens nothing");
+        assert!(m.notice().is_none());
+        m.set_notice_filter(true, ["mail".to_string()]);
+        m.on_notice(notice("mail", "Anna"), now);
+        assert_eq!(m.end_download(true, now + CLICK_GUARD), None, "a notification has no buttons");
+        assert!(m.notice().is_some());
+    }
+
+    #[test]
+    fn a_download_waits_behind_the_note_with_its_own_time() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        m.on_download(download("a.zip"), now);
+        assert!(m.notice().is_none());
+        m.close_note(now + NOTICE_FOR * 2);
+        assert_eq!(m.notice().map(|n| n.notice.title.as_str()), Some("a.zip"));
+        m.open_note();
+        m.on_download(download("b.zip"), now);
+        m.close_note(now + DOWNLOAD_FOR + Duration::from_millis(1));
+        assert_eq!(m.notice().map(|n| n.notice.title.as_str()), Some("b.zip"), "the note's time does not count");
+    }
+
+    fn mic(app: &str) -> Capture {
+        Capture { mic: vec![app.into()], cam: Vec::new() }
+    }
+
+    #[test]
+    fn the_microphone_starting_brings_a_hidden_island_back_once() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        let t = now + HIDE_AFTER;
+        m.set_capture(mic("Teams"), t);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.capture(), &mic("Teams"));
+        m.tick(t + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "the minute still runs during the call");
+        let both = Capture { mic: vec!["Teams".into(), "Discord".into()], cam: Vec::new() };
+        m.set_capture(both, t + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "a second app is no start");
+        let cam = Capture { mic: vec!["Teams".into()], cam: vec!["Teams".into()] };
+        m.set_capture(cam, t + HIDE_AFTER);
+        assert_eq!(m.view(), View::Compact, "the camera starting is one");
+    }
+
+    #[test]
+    fn the_microphone_under_do_not_disturb_leaves_the_island_hidden() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_dnd(Dnd::Endless, now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.set_capture(mic("Teams"), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        assert_eq!(m.capture(), &mic("Teams"), "the dot is still kept");
+    }
+
+    #[test]
+    fn the_power_line_stands_its_seconds_over_the_song_and_the_session() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }));
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        let t = now + HIDE_AFTER;
+        m.on_power(Power::Charging(78), t);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.folded(t), Folded::Power(Power::Charging(78)));
+        assert_eq!(m.next_deadline(), Some(t + POWER_FOR));
+        m.tick(t + POWER_FOR);
+        assert_eq!(m.folded(t + POWER_FOR), Folded::Song("Kids · MGMT".into()));
+        m.set_dnd(Dnd::Endless, t);
+        m.on_power(Power::Saver(20), t);
+        assert_eq!(m.folded(t), Folded::Dnd(None), "not under do not disturb");
+        m.set_dnd(Dnd::Off, t);
+        assert_eq!(m.folded(t), Folded::Song("Kids · MGMT".into()));
     }
 }

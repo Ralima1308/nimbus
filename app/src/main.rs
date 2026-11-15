@@ -36,8 +36,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 mod agents;
 mod apps;
 mod calc;
+mod capture;
 mod clock;
 mod config_file;
+mod downloads;
 mod files;
 mod finder;
 mod hotkeys;
@@ -50,6 +52,7 @@ mod note;
 mod notifications;
 mod pages;
 mod pipe;
+mod power;
 mod search;
 mod settings;
 mod state;
@@ -132,6 +135,9 @@ thread_local! {
     /// Centres the island a moment after the screens changed, once winit
     /// has taken the new scale.
     static RECENTRE: Timer = Timer::default();
+    /// What uses the microphone and the camera, as last read (capture.rs),
+    /// for the model while "Mikrofon und Kamera anzeigen" is on.
+    static CAPTURE: RefCell<state::Capture> = RefCell::new(state::Capture::default());
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -164,6 +170,76 @@ fn on_notice(ui: &Island, notice: state::Notice, logo: Option<notifications::Log
     }
     act(ui, |m, now| {
         m.on_notice(notice, now);
+        vec![]
+    });
+}
+
+/// A finished download, from downloads.rs' thread, with its file's icon.
+fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(Vec<u8>, u32)>) {
+    if !CONFIG.with_borrow(|c| c.show_downloads) {
+        return;
+    }
+    let file = path.display().to_string();
+    let app_id = format!("download:{file}");
+    LOGOS.with_borrow_mut(|l| {
+        // One download's icon at a time.
+        l.retain(|id, _| !id.starts_with("download:"));
+        if let Some((pixels, px)) = icon {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, px, px);
+            l.insert(app_id.clone(), Image::from_rgba8_premultiplied(buffer));
+        }
+    });
+    let notice = state::Notice {
+        app_id,
+        app: "Downloads".into(),
+        title: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        body: format!("Download fertig · {}", downloads::size_text(size)),
+        file: Some(file),
+    };
+    act(ui, |m, now| {
+        m.on_download(notice, now);
+        vec![]
+    });
+}
+
+/// What uses the microphone and the camera changed, from capture.rs' thread.
+fn on_capture(ui: &Island, capture: state::Capture) {
+    CAPTURE.set(capture);
+    show_capture(ui);
+}
+
+/// The model gets what uses the microphone and the camera, or nothing while
+/// "Mikrofon und Kamera anzeigen" is off.
+fn show_capture(ui: &Island) {
+    let shown = if CONFIG.with_borrow(|c| c.show_capture) { CAPTURE.with_borrow(|c| c.clone()) } else { state::Capture::default() };
+    act(ui, |m, now| {
+        m.set_capture(shown, now);
+        vec![]
+    });
+}
+
+/// The open island's words for what uses them: "Mikrofon · Teams",
+/// "Kamera und Mikrofon · Teams".
+fn capture_label(capture: &state::Capture) -> String {
+    let what = match (capture.cam.is_empty(), capture.mic.is_empty()) {
+        (true, true) => return String::new(),
+        (false, false) => "Kamera und Mikrofon",
+        (false, true) => "Kamera",
+        (true, false) => "Mikrofon",
+    };
+    let mut apps: Vec<&str> = capture.cam.iter().chain(&capture.mic).map(String::as_str).collect();
+    apps.sort();
+    apps.dedup();
+    format!("{what} · {}", apps.join(", "))
+}
+
+/// Plugged in or out, or the energy saver on, from Windows' thread.
+fn on_power(ui: &Island, power: state::Power) {
+    if !CONFIG.with_borrow(|c| c.show_power) {
+        return;
+    }
+    act(ui, |m, now| {
+        m.on_power(power, now);
         vec![]
     });
 }
@@ -282,6 +358,11 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             window.global::<Motion>().set_still(!motion_effects());
             window.set_app_icon(app_icon());
             window.set_clock24(CLOCK24.get());
+            CONFIG.with_borrow(|c| {
+                window.set_show_capture(c.show_capture);
+                window.set_show_power(c.show_power);
+                window.set_show_downloads(c.show_downloads);
+            });
             show_shortcuts(&window);
             window.on_agent_preview(|index, install| {
                 let Some(&agent) = agents::ALL.get(index as usize) else { return };
@@ -370,6 +451,28 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                 if let Some(ui) = island_weak.upgrade() {
                     tick_clock(&ui);
                 }
+            });
+            let island_weak = island.as_weak();
+            window.on_show_capture_toggled(move |on| {
+                CONFIG.with_borrow_mut(|c| {
+                    c.show_capture = on;
+                    settings::save(c);
+                });
+                if let Some(ui) = island_weak.upgrade() {
+                    show_capture(&ui);
+                }
+            });
+            window.on_show_power_toggled(|on| {
+                CONFIG.with_borrow_mut(|c| {
+                    c.show_power = on;
+                    settings::save(c);
+                });
+            });
+            window.on_show_downloads_toggled(|on| {
+                CONFIG.with_borrow_mut(|c| {
+                    c.show_downloads = on;
+                    settings::save(c);
+                });
             });
             let weak = window.as_weak();
             window.on_autostart_toggled(move |on| {
@@ -559,6 +662,7 @@ fn show_middle(ui: &Island, effects: bool) {
     let (folded, shown) = MODEL.with_borrow(|m| (m.folded(now), m.view() == state::View::Compact));
     let content = match folded {
         state::Folded::Dnd(minutes) => middle::Content::Dnd(minutes.map(|m| format!("{m} min")).unwrap_or_default()),
+        state::Folded::Power(power) => middle::Content::Power(power),
         state::Folded::Session(orb, line) => middle::Content::Session(orb, line),
         state::Folded::Song(song) => middle::Content::Song(song),
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
@@ -660,12 +764,33 @@ fn middle_layer(layer: &middle::Layer, cells: &VecModel<ClockCell>) -> MiddleLay
         }
     }
     let (kind, text, orb) = match &layer.content {
-        middle::Content::Clock(_) => (MiddleKind::Clock, "", state::Orb::Idle),
-        middle::Content::Session(orb, line) => (MiddleKind::Session, line.as_str(), *orb),
-        middle::Content::Song(song) => (MiddleKind::Song, song.as_str(), state::Orb::Idle),
-        middle::Content::Dnd(left) => (MiddleKind::Dnd, left.as_str(), state::Orb::Idle),
+        middle::Content::Clock(_) => (MiddleKind::Clock, String::new(), state::Orb::Idle),
+        middle::Content::Session(orb, line) => (MiddleKind::Session, line.clone(), *orb),
+        middle::Content::Song(song) => (MiddleKind::Song, song.clone(), state::Orb::Idle),
+        middle::Content::Dnd(left) => (MiddleKind::Dnd, left.clone(), state::Orb::Idle),
+        middle::Content::Power(power) => {
+            let (text, orb) = power_line(*power);
+            (MiddleKind::Power, text, orb)
+        }
     };
-    MiddleLayer { kind, text: text.into(), state: orb_state(orb), dx: layer.dx, opacity: layer.opacity }
+    let level = match &layer.content {
+        middle::Content::Power(
+            state::Power::Charging(p) | state::Power::Plugged(p) | state::Power::Battery(p) | state::Power::Saver(p),
+        ) => f32::from(*p) / 100.0,
+        _ => 0.0,
+    };
+    MiddleLayer { kind, text: text.into(), state: orb_state(orb), level, dx: layer.dx, opacity: layer.opacity }
+}
+
+/// The power line's words, and its colour as a session state's: charging
+/// green, the energy saver amber, the rest white.
+fn power_line(power: state::Power) -> (String, state::Orb) {
+    match power {
+        state::Power::Charging(p) => (format!("Lädt · {p} %"), state::Orb::Finished),
+        state::Power::Plugged(p) => (format!("Netzteil · {p} %"), state::Orb::Idle),
+        state::Power::Battery(p) => (format!("Akku · {p} %"), state::Orb::Idle),
+        state::Power::Saver(p) => (format!("Energiesparmodus · {p} %"), state::Orb::Waiting),
+    }
 }
 
 fn orb_state(orb: state::Orb) -> OrbState {
@@ -893,6 +1018,10 @@ fn apply(ui: &Island) {
     }
     show_middle(ui, effects);
     MODEL.with_borrow(|m| {
+        // The camera's green dot, else the microphone's orange one.
+        let capture = m.capture();
+        ui.set_capture(if !capture.cam.is_empty() { 2 } else if !capture.mic.is_empty() { 1 } else { 0 });
+        ui.set_capture_label(capture_label(capture).into());
         ui.set_music(m.song().is_some());
         if let Some(song) = m.song() {
             ui.set_song_title(song.title.as_str().into());
@@ -975,6 +1104,7 @@ fn show_notice(ui: &Island, shown: Option<&state::ShownNotice>) {
     ui.set_notice_more(if shown.more > 0 { format!("+{}", shown.more) } else { String::new() }.into());
     ui.set_notice_title(n.title.as_str().into());
     ui.set_notice_body(n.body.as_str().into());
+    ui.set_notice_file(n.file.is_some());
 }
 
 /// The card's lines and answers, as the cards board on the mockup canvas has
@@ -1066,6 +1196,22 @@ fn wire_card(ui: &Island) {
         m.later();
         vec![]
     }));
+    // A download's card: "Öffnen" opens the file, "Verwerfen" only puts the
+    // card away (the file stays).
+    for open in [true, false] {
+        let weak = ui.as_weak();
+        let button = move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let file = MODEL.with_borrow_mut(|m| m.end_download(open, Instant::now()));
+            apply(&ui);
+            if let Some(file) = file {
+                if !apps::open(&file) {
+                    log::line(format!("downloads: could not open {file}"));
+                }
+            }
+        };
+        if open { ui.on_notice_open(button) } else { ui.on_notice_discard(button) }
+    }
     let weak = ui.as_weak();
     ui.on_pick(move |option| {
         if let Some(ui) = weak.upgrade() {
@@ -1367,6 +1513,27 @@ fn main() -> Result<(), slint::PlatformError> {
 
     pipe::start(move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| on_hook(&ui, event));
+    });
+
+    // Finished downloads, with their file's icon, from their threads.
+    let weak_downloads = island.as_weak();
+    downloads::start(move |path, size| {
+        apps::com();
+        const PX: u32 = 128;
+        let icon = apps::icon(&path.display().to_string(), PX as i32).map(|p| (p, PX));
+        let _ = weak_downloads.upgrade_in_event_loop(move |ui| on_download(&ui, path, size, icon));
+    });
+
+    // What uses the microphone and the camera, from its thread.
+    let weak_capture = island.as_weak();
+    capture::start(move |capture| {
+        let _ = weak_capture.upgrade_in_event_loop(move |ui| on_capture(&ui, capture));
+    });
+
+    // The power source and the energy saver, from Windows' thread.
+    let weak_power = island.as_weak();
+    power::start(move |power| {
+        let _ = weak_power.upgrade_in_event_loop(move |ui| on_power(&ui, power));
     });
 
     // Started again from the Start menu: the island shows that it is there.

@@ -255,7 +255,7 @@ component Moon inherits Path {
 }
 
 // What stands in the middle of the folded island (middle.rs).
-export enum MiddleKind { clock, session, song, dnd }
+export enum MiddleKind { clock, session, song, dnd, power }
 
 // A cell of the clock: a digit in a window of its own, where it turns over
 // from top to bottom (`turn`: -1 above its window, 0 in place, the old digit
@@ -273,6 +273,8 @@ export struct MiddleLayer {
     kind: MiddleKind,
     text: string,
     state: OrbState,
+    // The battery's charge, 0 to 1, for the power line's battery.
+    level: float,
     dx: length,
     opacity: float,
 }
@@ -283,7 +285,7 @@ export struct MiddleLayer {
 component MiddleLine inherits Rectangle {
     in property <MiddleLayer> layer;
     in property <[ClockCell]> cells;
-    property <color> ink: root.layer.kind != MiddleKind.session ? #f5f6f8
+    property <color> ink: root.layer.kind != MiddleKind.session && root.layer.kind != MiddleKind.power ? #f5f6f8
         : root.layer.state == OrbState.waiting ? #fbc06a
         : root.layer.state == OrbState.finished ? #86efac
         : root.layer.state == OrbState.error ? #ff8a84
@@ -308,6 +310,38 @@ component MiddleLine inherits Rectangle {
             width: 16px;
             height: 16px;
             ink: #f5f6f8;
+        }
+        // The power line's battery: an outline with its tip, filled as far
+        // as it is charged, in the line's colour.
+        if root.layer.kind == MiddleKind.power : Rectangle {
+            y: (32px - 10px) / 2;
+            width: 22px;
+            height: 10px;
+            Rectangle {
+                x: 0;
+                width: 20px;
+                height: 10px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.ink.transparentize(0.4);
+                Rectangle {
+                    x: 2px;
+                    y: 2px;
+                    width: max(1px, (parent.width - 4px) * root.layer.level);
+                    height: parent.height - 4px;
+                    border-radius: 1.5px;
+                    background: root.ink;
+                }
+            }
+            Rectangle {
+                x: 20px;
+                y: 3px;
+                width: 2px;
+                height: 4px;
+                border-top-right-radius: 1px;
+                border-bottom-right-radius: 1px;
+                background: root.ink.transparentize(0.4);
+            }
         }
         if root.layer.kind != MiddleKind.clock : Text {
             vertical-alignment: center;
@@ -479,6 +513,12 @@ export component Island inherits Window {
     in property <[ClockCell]> mid-gone-cells;
     in property <bool> mid-sliding;
 
+    // What uses the microphone and the camera (capture.rs): 0 nothing, 1 the
+    // microphone (an orange dot), 2 the camera (a green one, also with the
+    // microphone), as iOS shows them; open, its words at the top.
+    in property <int> capture;
+    in property <string> capture-label;
+
     // The open island without a card. `ov-who` is empty without a session.
     in property <string> ov-who;
     in property <string> ov-heading;
@@ -515,6 +555,10 @@ export component Island inherits Window {
     in property <string> notice-title;
     in property <string> notice-body;
     in property <float> notice-left: 1;
+    // A finished download's card: "Verwerfen" and "Öffnen" under its lines.
+    in property <bool> notice-file;
+    callback notice-open();
+    callback notice-discard();
 
     // Spotify: a song is loaded (the bar).
     in property <bool> music;
@@ -724,6 +768,23 @@ export component Island inherits Window {
             }
         }
 
+        // Folded: the microphone's or the camera's dot, at the right end,
+        // as far from the edge as the orb's middle is on the left.
+        if root.capture > 0 : Rectangle {
+            x: parent.width - 32px - 4px;
+            y: (32px - 8px) / 2;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.capture == 2 ? #30d158 : #ff9f0a;
+            opacity: root.open ? 0 : 1;
+            animate opacity {
+                duration: root.open ? 225ms : 325ms;
+                delay: root.open || root.reduce-motion ? 0ms : 250ms;
+                easing: ease-out;
+            }
+        }
+
         // Open, while Spotify has a song: a bar under the card (board
         // "Nimbus · Musik", A1) with the cover, the song and three buttons.
         // It hangs from the island's bottom, so it rides the island's spring
@@ -817,8 +878,9 @@ export component Island inherits Window {
         if root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px;
-            // Clear of the buttons at the top right.
-            width: parent.width - 112px - 92px;
+            // Clear of the buttons at the top right, and of what uses the
+            // microphone or the camera.
+            width: parent.width - 112px - 92px - (root.capture > 0 ? capture-words.preferred-width + 31px : 0px);
             height: 15px;
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
@@ -843,6 +905,38 @@ export component Island inherits Window {
                 overflow: elide;
             }
         }
+        // Open, at the top left of the buttons: what uses the microphone or
+        // the camera, with its dot.
+        if root.capture > 0 && root.card == CardKind.none && !root.note-open : HorizontalLayout {
+            x: parent.width - 92px - self.width;
+            y: 13px;
+            width: min(capture-words.preferred-width + 15px, 280px);
+            height: 15px;
+            spacing: 8px;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown);
+            Rectangle {
+                y: 4px;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: root.capture == 2 ? #30d158 : #ff9f0a;
+            }
+            Text {
+                text: root.capture-label;
+                color: #8e939c;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        // Measures the words above, for the line of the other sessions.
+        capture-words := Text {
+            visible: false;
+            text: root.capture-label;
+            font-size: 12px;
+        }
+
         // Open, the buttons at the top right: the note and do not disturb (board
         // "Nimbus · Notiz und Nicht stören"). White while its view is up, the
         // moon also while do not disturb is on.
@@ -1209,13 +1303,35 @@ export component Island inherits Window {
                 Text {
                     x: 100px;
                     y: 62px;
-                    width: parent.width - 118px;
-                    height: 36px;
+                    // Beside a download's buttons, on one line.
+                    width: parent.width - 118px - (root.notice-file ? 190px : 0px);
+                    height: root.notice-file ? 18px : 36px;
                     text: root.notice-body;
                     color: #9398a1;
                     font-size: 13px;
-                    wrap: word-wrap;
+                    wrap: root.notice-file ? no-wrap : word-wrap;
                     overflow: elide;
+                }
+                if root.notice-file : HorizontalLayout {
+                    x: 100px;
+                    y: parent.height - 18px - 28px;
+                    width: parent.width - 118px;
+                    height: 28px;
+                    alignment: end;
+                    spacing: 8px;
+                    Pill {
+                        text: "Verwerfen";
+                        fill: #1d1f23;
+                        ink: #c9ccd2;
+                        clicked => { root.notice-discard(); }
+                    }
+                    Pill {
+                        text: "Öffnen";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        clicked => { root.notice-open(); }
+                    }
                 }
                 Rectangle {
                     x: 0;
@@ -1539,6 +1655,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> autostart;
     callback clock24-toggled(bool);
     callback autostart-toggled(bool);
+    in-out property <bool> show-capture: true;
+    in-out property <bool> show-power: true;
+    in-out property <bool> show-downloads: true;
+    callback show-capture-toggled(bool);
+    callback show-power-toggled(bool);
+    callback show-downloads-toggled(bool);
     callback drag();
     callback close-window();
 
@@ -1843,12 +1965,39 @@ export component SettingsWindow inherits Window {
                     }
                     SettingRow {
                         label: "Mit Windows starten";
-                        last: true;
                         Toggle {
                             x: parent.width - self.width - 14px;
                             y: (parent.height - self.height) / 2;
                             checked <=> root.autostart;
                             toggled(on) => { root.autostart-toggled(on); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Mikrofon und Kamera anzeigen";
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.show-capture;
+                            toggled(on) => { root.show-capture-toggled(on); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Akku anzeigen";
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.show-power;
+                            toggled(on) => { root.show-power-toggled(on); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Downloads anzeigen";
+                        last: true;
+                        Toggle {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked <=> root.show-downloads;
+                            toggled(on) => { root.show-downloads-toggled(on); }
                         }
                     }
                 }
