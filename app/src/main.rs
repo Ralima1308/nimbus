@@ -273,6 +273,7 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
     SETTINGS.with_borrow_mut(|slot| {
         if slot.is_none() {
             let window = SettingsWindow::new().ok()?;
+            window.global::<Motion>().set_still(!motion_effects());
             window.set_app_icon(app_icon());
             window.set_clock24(CLOCK24.get());
             show_shortcuts(&window);
@@ -865,6 +866,7 @@ fn motion_effects() -> bool {
 fn apply(ui: &Island) {
     let effects = motion_effects();
     ui.set_reduce_motion(!effects);
+    ui.global::<Motion>().set_still(!effects);
     move_cards(ui, effects);
     sync_note(ui);
     let (orb, view, due, folded) = MODEL.with_borrow(|m| (m.orb(), m.view(), m.next_deadline(), m.folded(Instant::now())));

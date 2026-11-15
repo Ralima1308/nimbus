@@ -12,6 +12,27 @@ export { SearchWindow, SearchRow }
 
 export enum OrbState { still, idle, working, waiting, error, finished }
 
+// Windows' "Animationseffekte" for the buttons (main.rs sets it in every
+// window): off, a press only changes colour.
+export global Motion {
+    in property <bool> still;
+}
+
+// Every button's press state (the owner, 2026-11-15; Apple's HIG: "Always
+// include a press state for a custom button. Without a press state, a button
+// can feel unresponsive"). Pressed, it gives in to `press-scale` in 90 ms;
+// let go, it springs back in 280 ms with a slight overshoot. Its colour for
+// hover and press is the button's own.
+component Pressable inherits Rectangle {
+    in property <bool> down;
+    in property <float> press-scale: 0.9;
+    transform-scale: root.down && !Motion.still ? root.press-scale : 1;
+    animate transform-scale {
+        duration: root.down ? 90ms : 280ms;
+        easing: root.down ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+}
+
 // The orb, drawn in a square of any size. The core is always white; the ring
 // around it says what is going on (the owner, 2026-11-04). Only the states that
 // move use animation-tick(), each inside its own `if`: a still orb asks for no
@@ -163,7 +184,7 @@ export struct Answer {
 
 // A round button. Cancelling and stepping aside stay grey and pale; the real
 // action wears its colour (the cards board on the mockup canvas).
-component Pill inherits Rectangle {
+component Pill inherits Pressable {
     in property <string> text;
     in property <color> fill: #26292f;
     in property <color> ink: #f5f6f8;
@@ -177,7 +198,11 @@ component Pill inherits Rectangle {
     // As wide as its text: only the gap in a row of pills takes the room left.
     horizontal-stretch: 0;
     border-radius: 14px;
-    background: touch.has-hover && root.enabled && root.fill.alpha > 0 ? root.fill.brighter(0.18) : root.fill;
+    down: touch.pressed && root.enabled;
+    press-scale: 0.95;
+    background: root.fill.alpha == 0 ? root.fill
+        : root.down ? root.fill.brighter(0.32)
+        : touch.has-hover && root.enabled ? root.fill.brighter(0.18) : root.fill;
     animate background { duration: 120ms; }
 
     HorizontalLayout {
@@ -201,7 +226,9 @@ component Pill inherits Rectangle {
         }
         Text {
             text: root.text;
-            color: touch.has-hover && root.enabled && root.fill.alpha == 0 ? root.ink.brighter(0.4) : root.ink;
+            color: root.fill.alpha > 0 ? root.ink
+                : root.down ? root.ink.brighter(0.7)
+                : touch.has-hover && root.enabled ? root.ink.brighter(0.4) : root.ink;
             font-size: root.size;
             font-weight: root.strong ? 600 : 500;
             vertical-alignment: center;
@@ -352,13 +379,16 @@ component MiddleLine inherits Rectangle {
 }
 
 // A round grey button at the top right of the open island; white while on.
-component HeaderButton inherits Rectangle {
+component HeaderButton inherits Pressable {
     in property <bool> on;
     callback clicked;
     width: 26px;
     height: 26px;
     border-radius: 13px;
-    background: root.on ? #f5f6f8 : touch.has-hover ? #2a2d33 : #1d1f23;
+    down: touch.pressed;
+    press-scale: 0.86;
+    background: root.on ? (root.down ? #d6d9de : #f5f6f8)
+        : root.down ? #353840 : touch.has-hover ? #2a2d33 : #1d1f23;
     touch := TouchArea {
         clicked => { root.clicked(); }
     }
@@ -366,21 +396,31 @@ component HeaderButton inherits Rectangle {
 
 // A button of Spotify's bar: 0 back, 1 play, 2 pause, 3 forward. Play and
 // pause sit on a white disc, the others are bare.
-component MediaButton inherits Rectangle {
+component MediaButton inherits Pressable {
     in property <int> kind;
     callback clicked;
     property <bool> disc: root.kind == 1 || root.kind == 2;
-    property <color> ink: root.disc ? #0b0c0e : touch.has-hover ? #f5f6f8 : #c9ccd2;
+    property <color> ink: root.disc ? #0b0c0e : touch.has-hover || root.down ? #f5f6f8 : #c9ccd2;
+    // Back and forward: after a click the arrow nudges 3 px its way and back
+    // (`kicks` counts the clicks, `kick-run` follows it up by one).
+    property <int> kicks;
+    in-out property <float> kick-run;
+    animate kick-run { duration: 280ms; easing: ease-out; }
+    property <length> nudge: (root.kind == 0 ? -3px : 3px) * sin(max(0, 1 - (root.kicks - root.kick-run)) * 180deg);
 
     width: root.disc ? 30px : 28px;
     height: self.width;
     border-radius: self.width / 2;
-    background: root.disc ? (touch.has-hover ? #ffffff : #f5f6f8) : transparent;
+    down: touch.pressed;
+    press-scale: 0.86;
+    background: root.disc ? (root.down ? #dcdfe3 : touch.has-hover ? #ffffff : #f5f6f8)
+        : root.down ? #ffffff26 : touch.has-hover ? #ffffff14 : transparent;
+    animate background { duration: 120ms; }
 
     if root.kind == 0 || root.kind == 3 : Path {
         width: 14px;
         height: 14px;
-        x: (parent.width - self.width) / 2;
+        x: (parent.width - self.width) / 2 + root.nudge;
         y: (parent.height - self.height) / 2;
         viewbox-width: 24;
         viewbox-height: 24;
@@ -413,7 +453,13 @@ component MediaButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        clicked => { root.clicked(); }
+        clicked => {
+            if !root.disc && !Motion.still {
+                root.kicks += 1;
+                root.kick-run = root.kicks;
+            }
+            root.clicked();
+        }
     }
 }
 
@@ -1244,12 +1290,16 @@ export component Island inherits Window {
                 }
 
                 // "Später": folds the island, nothing is answered.
-                later := TouchArea {
+                Pressable {
                     x: parent.width - 34px;
                     y: 12px;
                     width: 22px;
                     height: 22px;
-                    clicked => { root.later(); }
+                    border-radius: 11px;
+                    down: later.pressed;
+                    press-scale: 0.86;
+                    background: later.pressed ? #ffffff1f : later.has-hover ? #ffffff12 : transparent;
+                    animate background { duration: 120ms; }
                     Path {
                         width: 10px;
                         height: 10px;
@@ -1263,6 +1313,9 @@ export component Island inherits Window {
                         MoveTo { x: 2; y: 6.5; }
                         LineTo { x: 5; y: 3.5; }
                         LineTo { x: 8; y: 6.5; }
+                    }
+                    later := TouchArea {
+                        clicked => { root.later(); }
                     }
                 }
 
@@ -1385,15 +1438,18 @@ component Toggle inherits Rectangle {
     height: 20px;
     border-radius: 10px;
     background: root.checked ? #3b9eff : #33363c;
+    // The knob stretches 4 px while pressed (Apple's switches do), towards
+    // the side it is not on.
     Rectangle {
         x: root.checked ? parent.width - self.width - 2px : 2px;
         y: 2px;
-        width: 16px;
+        width: switch.pressed ? 20px : 16px;
         height: 16px;
         border-radius: 8px;
         background: root.checked ? #ffffff : #c9ccd2;
+        animate width { duration: Motion.still ? 0ms : 150ms; easing: ease-out; }
     }
-    TouchArea {
+    switch := TouchArea {
         clicked => {
             root.checked = !root.checked;
             root.toggled(root.checked);
@@ -1424,14 +1480,16 @@ component SettingRow inherits Rectangle {
 }
 
 // A shortcut's button: its keys, or "Tasten drücken …" while it records.
-component ShortcutButton inherits Rectangle {
+component ShortcutButton inherits Pressable {
     in property <string> keys;
     in property <bool> recording;
     callback clicked;
     height: 28px;
     width: label.preferred-width + 24px;
     border-radius: 8px;
-    background: root.recording ? #16314d : touch.has-hover ? #2e3138 : #26292f;
+    down: touch.pressed;
+    press-scale: 0.96;
+    background: root.recording ? #16314d : root.down ? #383b43 : touch.has-hover ? #2e3138 : #26292f;
     border-width: root.recording ? 1px : 0;
     border-color: #3b9eff;
     label := Text {
@@ -1575,12 +1633,16 @@ export component SettingsWindow inherits Window {
             font-size: 13px;
             font-weight: 600;
         }
-        close := TouchArea {
+        Pressable {
             x: parent.width - 8px - 30px;
             y: 5px;
             width: 30px;
             height: 30px;
-            clicked => { root.close-window(); }
+            border-radius: 8px;
+            down: close.pressed;
+            press-scale: 0.88;
+            background: close.pressed ? #ffffff1f : close.has-hover ? #ffffff12 : transparent;
+            animate background { duration: 120ms; }
             Path {
                 x: 10px;
                 y: 10px;
@@ -1592,6 +1654,9 @@ export component SettingsWindow inherits Window {
                 stroke-width: 1.4px;
                 stroke-line-cap: round;
                 commands: "M1 1l8 8M9 1 1 9";
+            }
+            close := TouchArea {
+                clicked => { root.close-window(); }
             }
         }
     }
