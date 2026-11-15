@@ -4,8 +4,11 @@
 ;
 ;   makensis /DVERSION=<app\Cargo.toml's version> /DRELEASE=<target\release> installer\nimbus.nsi
 ;
-; It writes <target\release>\installer\Nimbus_<version>_x64-setup.exe. /S
-; installs silently and does not start Nimbus. The uninstaller keeps the user's
+; It writes <target\release>\installer\Nimbus_<version>_x64-setup.exe. It asks
+; for the folder (an update offers the one installed in) and two options:
+; start with Windows (on for a new install) and a desktop shortcut (off); an
+; update offers both as they are. /S installs silently with those defaults, so
+; an update keeps them, and does not start Nimbus. The uninstaller keeps the user's
 ; data: %APPDATA%\Nimbus (settings, note) and %LOCALAPPDATA%\Nimbus (log, the
 ; relay the agents' hooks run).
 
@@ -21,6 +24,7 @@ RequestExecutionLevel user
 !include MUI2.nsh
 !include LogicLib.nsh
 !include FileFunc.nsh
+!include nsDialogs.nsh
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Nimbus"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -34,11 +38,23 @@ RequestExecutionLevel user
 Name "Nimbus"
 OutFile "${RELEASE}\installer\Nimbus_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Nimbus"
+; An update offers the folder it is installed in.
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
+
+; The folder installed in before (empty for a new install), and the two
+; options: 1 on, 0 off.
+Var OldDir
+Var WantAutostart
+Var WantShortcut
+Var AutostartBox
+Var DesktopBox
 
 !define MUI_ICON "..\app\nimbus.ico"
 !define MUI_UNICON "..\app\nimbus.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\nimbus.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Nimbus starten"
+!insertmacro MUI_PAGE_DIRECTORY
+Page custom OptionsPage OptionsLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -53,8 +69,64 @@ InstallDir "$LOCALAPPDATA\Programs\Nimbus"
   Pop $0
 !macroend
 
+; The program's files in a folder, and the folder if nothing else is left.
+!macro RemoveFiles DIR
+  Delete "${DIR}\nimbus.exe"
+  Delete "${DIR}\nimbus-hook.exe"
+  Delete "${DIR}\Inter-LICENSE.txt"
+  Delete "${DIR}\Assets\logo.png"
+  RMDir "${DIR}\Assets"
+  Delete "${DIR}\uninstall.exe"
+  RMDir "${DIR}"
+!macroend
+
+; The options as they are: start with Windows on for a new install, else as
+; the Run key has it; the desktop shortcut as it is (none for a new install).
+Function .onInit
+  ReadRegStr $OldDir HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  StrCpy $WantAutostart 1
+  ${If} $OldDir != ""
+    ReadRegStr $0 HKCU "${RUN_KEY}" "Nimbus"
+    ${If} $0 == ""
+      StrCpy $WantAutostart 0
+    ${EndIf}
+  ${EndIf}
+  StrCpy $WantShortcut 0
+  ${If} ${FileExists} "$DESKTOP\Nimbus.lnk"
+    StrCpy $WantShortcut 1
+  ${EndIf}
+FunctionEnd
+
+Function OptionsPage
+  !insertmacro MUI_HEADER_TEXT "Optionen" "Wie Nimbus starten soll."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateCheckbox} 0 0 100% 12u "Mit Windows starten"
+  Pop $AutostartBox
+  ${If} $WantAutostart == 1
+    ${NSD_Check} $AutostartBox
+  ${EndIf}
+  ${NSD_CreateCheckbox} 0 20u 100% 12u "Verknüpfung auf dem Desktop"
+  Pop $DesktopBox
+  ${If} $WantShortcut == 1
+    ${NSD_Check} $DesktopBox
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function OptionsLeave
+  ${NSD_GetState} $AutostartBox $WantAutostart
+  ${NSD_GetState} $DesktopBox $WantShortcut
+FunctionEnd
+
 Section
   !insertmacro StopNimbus
+  ; Moved to another folder: the old one goes (its identity goes below).
+  ${If} $OldDir != ""
+  ${AndIf} $OldDir != $INSTDIR
+    DetailPrint "Alten Ordner entfernen: $OldDir"
+    !insertmacro RemoveFiles "$OldDir"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   File "${RELEASE}\nimbus.exe"
   File "${RELEASE}\nimbus-hook.exe"
@@ -66,6 +138,17 @@ Section
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Nimbus.lnk" "$INSTDIR\nimbus.exe"
+  ${If} $WantShortcut == 1
+    CreateShortcut "$DESKTOP\Nimbus.lnk" "$INSTDIR\nimbus.exe"
+  ${Else}
+    Delete "$DESKTOP\Nimbus.lnk"
+  ${EndIf}
+  ; The same value as the settings window's "Mit Windows starten" (settings.rs).
+  ${If} $WantAutostart == 1
+    WriteRegStr HKCU "${RUN_KEY}" "Nimbus" '"$INSTDIR\nimbus.exe"'
+  ${Else}
+    DeleteRegValue HKCU "${RUN_KEY}" "Nimbus"
+  ${EndIf}
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Nimbus"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
@@ -101,14 +184,9 @@ Section "Uninstall"
   DetailPrint "Paketidentität entfernen"
   nsExec::ExecToLog '${POWERSHELL} "[void][Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]; $$pm = New-Object Windows.Management.Deployment.PackageManager; Get-AppxPackage Nimbus.Windows | Where-Object { $$pm.FindPackageForUser([string]::Empty, $$_.PackageFullName).EffectiveExternalPath -eq \"$INSTDIR\" } | Remove-AppxPackage"'
   Pop $0
-  Delete "$INSTDIR\nimbus.exe"
-  Delete "$INSTDIR\nimbus-hook.exe"
-  Delete "$INSTDIR\Inter-LICENSE.txt"
-  Delete "$INSTDIR\Assets\logo.png"
-  RMDir "$INSTDIR\Assets"
-  Delete "$INSTDIR\uninstall.exe"
-  RMDir "$INSTDIR"
+  !insertmacro RemoveFiles "$INSTDIR"
   Delete "$SMPROGRAMS\Nimbus.lnk"
+  Delete "$DESKTOP\Nimbus.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegValue HKCU "${RUN_KEY}" "Nimbus"
 SectionEnd
