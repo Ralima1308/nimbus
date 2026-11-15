@@ -309,13 +309,6 @@ component MiddleLine inherits Rectangle {
             height: 16px;
             ink: #f5f6f8;
         }
-        if root.layer.kind == MiddleKind.song : Rectangle {
-            y: (32px - 6px) / 2;
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
-            background: #1ed760;
-        }
         if root.layer.kind != MiddleKind.clock : Text {
             vertical-alignment: center;
             text: root.layer.text;
