@@ -255,6 +255,12 @@ fn save_note(ui: &Island) {
 
 /// The note button, Ctrl+Alt+K: the note opens, or closes again.
 fn toggle_note(ui: &Island) {
+    // The note takes the card place from do not disturb's card: closed, the
+    // island shows the overview, not that card again (the owner, 2026-11-15:
+    // note, moon, note, note landed on the picker).
+    if !MODEL.with_borrow(|m| m.note_open()) {
+        DND_CARD.set(Some(false));
+    }
     act(ui, |m, now| {
         if m.note_open() { m.close_note(now) } else { m.open_note() }
         vec![]
