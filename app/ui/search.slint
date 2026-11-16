@@ -117,8 +117,9 @@ export component SearchWindow inherits Window {
     in-out property <string> query;
     in property <[SearchRow]> rows;
     in property <int> picked;
-    // Nothing found for what is typed.
+    // Nothing found for what is typed, or nothing yet while still searching.
     in property <bool> none;
+    in property <bool> searching;
     callback edited();
     callback escape();
     callback step(int);
@@ -219,7 +220,7 @@ export component SearchWindow inherits Window {
                 height: 40px;
                 padding-left: 14px;
                 Text {
-                    text: "Keine Treffer für „" + root.query + "“";
+                    text: root.searching ? "Suche …" : "Keine Treffer für „" + root.query + "“";
                     color: #8e939c;
                     font-size: 13.5px;
                     vertical-alignment: center;

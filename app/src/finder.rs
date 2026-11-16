@@ -63,7 +63,7 @@ impl Found {
 /// How well `name` matches `query`, higher is better; None: not at all.
 /// Case does not count. The whole name, then its start, then the start of
 /// one of its words, then its words' initials ("vsc": Visual Studio Code),
-/// then anywhere in it.
+/// then anywhere in it, then with a typo (`typo`).
 pub fn score(name: &str, query: &str) -> Option<u32> {
     let (name, query) = (name.to_lowercase(), query.trim().to_lowercase());
     if query.is_empty() {
@@ -82,7 +82,48 @@ pub fn score(name: &str, query: &str) -> Option<u32> {
     } else if name.contains(&query) {
         Some(30)
     } else {
-        None
+        typo(&name, &query)
+    }
+}
+
+/// A typo (the owner, 2026-11-16: a letter wrong should still show the next
+/// best hit): from 4 letters on, `query` one edit from the start of `name` or of one of its
+/// words, 20 to 23. A whole word scores over a word's start ("exel" finds
+/// Excel before Explorer), then a letter wrong or two swapped over one
+/// missing or one too many ("zomo" finds Zoom before a "Zoo …"). Both
+/// lowercase.
+fn typo(name: &str, query: &str) -> Option<u32> {
+    let (name, query): (Vec<char>, Vec<char>) = (name.chars().collect(), query.chars().collect());
+    let n = query.len();
+    if n < 4 {
+        return None;
+    }
+    (0..name.len())
+        .filter(|&i| name[i].is_alphanumeric() && (i == 0 || !name[i - 1].is_alphanumeric()))
+        .flat_map(|start| [n, n - 1, n + 1].map(move |k| (start, k)))
+        .filter(|&(start, k)| start + k <= name.len() && one_edit(&query, &name[start..start + k]))
+        .map(|(start, k)| {
+            let whole = name.get(start + k).is_none_or(|c| !c.is_alphanumeric());
+            20 + 2 * whole as u32 + (k == n) as u32
+        })
+        .max()
+}
+
+/// `a` and `b` are one edit apart: a letter changed, two neighbours swapped,
+/// or one letter more or less.
+fn one_edit(a: &[char], b: &[char]) -> bool {
+    match a.len() as isize - b.len() as isize {
+        0 => {
+            let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+            match diff[..] {
+                [_] => true,
+                [i, j] => j == i + 1 && a[i] == b[j] && a[j] == b[i],
+                _ => false,
+            }
+        }
+        1 => (0..a.len()).any(|i| a[..i] == b[..i] && a[i + 1..] == b[i..]),
+        -1 => one_edit(b, a),
+        _ => false,
     }
 }
 
@@ -156,6 +197,51 @@ mod tests {
         let found = find(&[page.clone(), app("Rechner"), app("Rechenzentrum")], "rech");
         assert_eq!(found.best.as_ref().map(|e| e.name.as_str()), Some("Rechner"));
         assert_eq!(found.groups.iter().map(|(g, _)| *g).collect::<Vec<_>>(), vec![Group::Apps, Group::Settings]);
+    }
+
+    #[test]
+    fn one_typo_from_four_letters_at_a_word_start() {
+        // A whole word: a letter wrong or two swapped 23, one more or less 22.
+        assert_eq!(score("Zoom Workplace", "zomo"), Some(23));
+        assert_eq!(score("Zoom Workplace", "zoon"), Some(23));
+        assert_eq!(score("Zoom Workplace", "ozom"), Some(23));
+        assert_eq!(score("Microsoft Edge", "edgw"), Some(23));
+        assert_eq!(score("Zoom Workplace", "zooom"), Some(22));
+        assert_eq!(score("Bluetooth und Geräte", "blutooth"), Some(22));
+        assert_eq!(score("Visual Studio Code", "visul studio"), Some(22));
+        // A word's start: 21, 20.
+        assert_eq!(score("Explorer", "exel"), Some(21));
+        assert_eq!(score("Zoom Workplace", "wrokpl"), Some(21));
+        assert_eq!(score("Zoom Workplace", "wokpl"), Some(20));
+        assert_eq!(score("Zoom Workplace", "zom"), None);
+        assert_eq!(score("Zoom Workplace", "zxmo"), None);
+        assert_eq!(score("Notepad++", "tepd"), None);
+    }
+
+    #[test]
+    fn exact_hits_stand_over_typos() {
+        let apps = [app("Zoo Tycoon"), app("Zoom Workplace")];
+        let found = find(&apps, "zoom");
+        assert_eq!(found.hits().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Zoom Workplace", "Zoo Tycoon"]);
+        let found = find(&apps, "zomo");
+        assert_eq!(found.hits().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Zoom Workplace", "Zoo Tycoon"]);
+        let found = find(&[app("Explorer"), app("Excel")], "exel");
+        assert_eq!(found.hits().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Excel", "Explorer"]);
+    }
+
+    /// The typos' hits among the real apps and settings pages (run by hand:
+    /// `cargo test -- --ignored --nocapture typos_among`).
+    #[test]
+    #[ignore]
+    fn typos_among_the_real_apps() {
+        crate::apps::com();
+        let mut entries = crate::apps::list().unwrap();
+        entries.extend(crate::pages::all());
+        for q in ["zoom", "zomo", "zoon", "zooom", "exel", "outlok", "spotfy", "blutooth", "editr", "termnal", "bericht", "rechnung", "notiz", "test", "foto", "lebenslauf"] {
+            let found = find(&entries, q);
+            let top: Vec<String> = found.hits().iter().take(3).map(|e| format!("{} ({:?})", e.name, score(&e.name, q))).collect();
+            println!("{q}: {top:?}");
+        }
     }
 
     #[test]

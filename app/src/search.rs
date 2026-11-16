@@ -61,8 +61,11 @@ thread_local! {
     static PAGES: Vec<Entry> = pages::all();
     /// The calculator's result on show, as it is copied.
     static RESULT: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// The files and folders the index gave, and for what was typed.
-    static FILES: RefCell<(String, Vec<Entry>)> = const { RefCell::new((String::new(), Vec::new())) };
+    /// The files and folders the index gave, for what was typed, and whether
+    /// both its answers are in.
+    static FILES: RefCell<(String, Vec<Entry>, bool)> = const { RefCell::new((String::new(), Vec::new(), false)) };
+    /// What the index was last asked for, while its answers are on their way.
+    static INDEX_ASKED: RefCell<String> = const { RefCell::new(String::new()) };
     /// Asks the index once typing has paused, for what is typed then.
     static FILE_WAIT: Timer = Timer::default();
     static ROWS: Rc<VecModel<SearchRow>> = Rc::new(VecModel::default());
@@ -153,8 +156,9 @@ fn close(island: &Island, give_back: bool) {
     HITS.set(Vec::new());
     RESULT.set(None);
     FILE_WAIT.with(|t| t.stop());
-    FILES.set((String::new(), Vec::new()));
-    show_rows(Vec::new(), false);
+    FILES.set((String::new(), Vec::new(), false));
+    INDEX_ASKED.set(String::new());
+    show_rows(Vec::new(), false, false);
     let previous = PREVIOUS.replace(0) as HWND;
     if give_back && !previous.is_null() && unsafe { IsWindow(previous) } != 0 {
         unsafe { SetForegroundWindow(previous) };
@@ -411,13 +415,12 @@ fn read_apps() {
         let _ = slint::invoke_from_event_loop(move || {
             READING.set(false);
             match list {
-                Ok(list) => {
-                    APPS.set(list);
-                    if is_up() {
-                        find();
-                    }
-                }
+                Ok(list) => APPS.set(list),
                 Err(err) => log::line(format!("search: the apps could not be read: {err}")),
+            }
+            // Also after an error: the bar no longer waits on them.
+            if is_up() {
+                find();
             }
         });
     });
@@ -439,22 +442,26 @@ fn find() {
         HITS.set(Vec::new());
         RESULT.set(Some(result.clone()));
         PICKED.set(0);
-        show_rows(vec![(3, format!("= {result}"), String::new(), None)], false);
+        show_rows(vec![(3, format!("= {result}"), String::new(), None)], false, false);
         return;
     }
     RESULT.set(None);
     let mut entries = APPS.with_borrow(|apps| apps.clone());
     PAGES.with(|p| entries.extend(p.iter().cloned()));
     let typed = query.trim().to_string();
-    let files_for = FILES.with_borrow(|(q, found)| {
+    let files_in = FILES.with_borrow(|(q, found, done)| {
         if *q == typed {
             entries.extend(found.iter().cloned());
         }
-        q.clone()
+        *q == typed && *done
     });
-    if files_for != typed {
-        ask_index(typed);
+    if !files_in && INDEX_ASKED.with_borrow(|a| *a != typed) {
+        ask_index(typed.clone());
     }
+    // Still on its way: the apps, read for the first time, or the index's
+    // answers for what is typed. Until then "Suche …", not "Keine Treffer"
+    // (the owner, 2026-11-16: Zoom not found at once looked like a typo).
+    let searching = (READING.get() && APPS.with_borrow(|a| a.is_empty())) || !files_in;
     let found = finder::find(&entries, &query);
     let mut lines: Vec<Line> = Vec::new();
     if let Some(best) = &found.best {
@@ -469,21 +476,23 @@ fn find() {
     HITS.set(found.hits().into_iter().cloned().collect());
     PICKED.set(0);
     let none = lines.is_empty() && !query.trim().is_empty();
-    show_rows(lines, none);
+    show_rows(lines, none, searching);
 }
 
 /// Asks the index for `typed` once typing has paused: names that start with
 /// it, then names that hold it, which come in after them. The hits follow
 /// each answer, if that is still what is typed.
 fn ask_index(typed: String) {
+    INDEX_ASKED.set(typed.clone());
     FILE_WAIT.with(|t| {
         t.start(TimerMode::SingleShot, FILE_PAUSE, move || {
             let typed = typed.clone();
             if typed.is_empty() {
-                FILES.set((typed, Vec::new()));
+                FILES.set((typed, Vec::new(), true));
                 return;
             }
-            let _ = std::thread::Builder::new().name("nimbus-files".into()).spawn(move || {
+            let asked = typed.clone();
+            let spawned = std::thread::Builder::new().name("nimbus-files".into()).spawn(move || {
                 apps::com();
                 let mut found: Vec<Entry> = Vec::new();
                 for names in [Names::Starting, Names::Containing] {
@@ -497,22 +506,38 @@ fn ask_index(typed: String) {
                         }
                         Err(err) => log::line(format!("search: the index did not answer: {err}")),
                     }
-                    let (typed, found) = (typed.clone(), found.clone());
-                    let _ = slint::invoke_from_event_loop(move || show_files(typed, found));
+                    let (typed, found, done) = (typed.clone(), found.clone(), matches!(names, Names::Containing));
+                    let _ = slint::invoke_from_event_loop(move || show_files(typed, found, done));
                 }
             });
+            if let Err(err) = spawned {
+                log::line(format!("search: the index could not be asked: {err}"));
+                show_files(asked, Vec::new(), true);
+            }
         })
     });
 }
 
 /// The index's files for `typed` come in, if that is still what is typed,
-/// under the hits on show: what was picked stays.
-fn show_files(typed: String, found: Vec<Entry>) {
+/// under the hits on show: what was picked stays. `done`: both answers.
+fn show_files(typed: String, found: Vec<Entry>, done: bool) {
     let now = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.get_query().trim().to_string())).unwrap_or_default();
     if !is_up() || now != typed {
+        // Typed on before it came: asked again once it is typed again, or
+        // "Suche …" would stay for good (typed away and straight back).
+        INDEX_ASKED.with_borrow_mut(|a| {
+            if *a == typed {
+                a.clear();
+            }
+        });
         return;
     }
-    FILES.set((typed, found));
+    // Typed away and back again, a second asking's first answer comes after
+    // the first asking's both: what is in stays.
+    if !done && FILES.with_borrow(|(q, _, was_done)| *q == typed && *was_done) {
+        return;
+    }
+    FILES.set((typed, found, done));
     let picked = PICKED.get();
     find();
     let n = HITS.with_borrow(|h| h.len());
@@ -530,7 +555,8 @@ fn shell_path(entry: &Entry) -> String {
 }
 
 /// Puts the list's lines up and lets the list grow or shrink to them.
-fn show_rows(lines: Vec<Line>, none: bool) {
+/// `none`: nothing to show for what is typed, "Suche …" while `searching`.
+fn show_rows(lines: Vec<Line>, none: bool, searching: bool) {
     let height = if lines.is_empty() && !none {
         0.0
     } else if none {
@@ -560,6 +586,7 @@ fn show_rows(lines: Vec<Line>, none: bool) {
         if let Some(w) = w {
             w.set_picked(PICKED.get() as i32);
             w.set_none(none);
+            w.set_searching(searching);
         }
     });
     LIST.with_borrow_mut(|l| l.aim(height, Instant::now(), crate::motion_effects()));
