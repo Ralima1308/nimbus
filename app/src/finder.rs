@@ -127,12 +127,15 @@ fn one_edit(a: &[char], b: &[char]) -> bool {
     }
 }
 
-/// The hits for `query` among `entries`: by score, then the shorter name,
-/// then by name; the best one alone on top, the rest by group.
+/// The hits for `query` among `entries`: by score, then apps first (the
+/// owner, 2026-11-16: Zoom Workplace was 8th of 8 behind shorter file
+/// names), then the shorter name, then by name; the best one alone on top,
+/// the rest by group.
 pub fn find(entries: &[Entry], query: &str) -> Found {
     let mut scored: Vec<(u32, &Entry)> = entries.iter().filter_map(|e| score(&e.name, query).map(|s| (s, e))).collect();
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
+            .then((a.1.group != Group::Apps).cmp(&(b.1.group != Group::Apps)))
             .then(a.1.name.chars().count().cmp(&b.1.name.chars().count()))
             .then(a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
     });
@@ -242,6 +245,17 @@ mod tests {
             let top: Vec<String> = found.hits().iter().take(3).map(|e| format!("{} ({:?})", e.name, score(&e.name, q))).collect();
             println!("{q}: {top:?}");
         }
+    }
+
+    #[test]
+    fn an_app_wins_a_tie_against_files() {
+        let mut entries: Vec<Entry> = (0..8)
+            .map(|i| Entry { name: format!("zoom_{i}.mp4"), target: format!("C:\\zoom_{i}.mp4"), group: Group::Files, detail: String::new() })
+            .collect();
+        entries.push(app("Zoom Workplace"));
+        let found = find(&entries, "zoom");
+        assert_eq!(found.best.as_ref().map(|e| e.name.as_str()), Some("Zoom Workplace"));
+        assert_eq!(found.hits().len(), MAX_HITS);
     }
 
     #[test]
