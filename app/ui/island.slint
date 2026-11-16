@@ -513,11 +513,15 @@ export component Island inherits Window {
     in property <[ClockCell]> mid-gone-cells;
     in property <bool> mid-sliding;
 
-    // What uses the microphone and the camera (capture.rs): 0 nothing, 1 the
-    // microphone (an orange dot), 2 the camera (a green one, also with the
-    // microphone), as iOS shows them; open, its words at the top.
-    in property <int> capture;
+    // What uses the camera (a green dot) and the microphone (an orange one,
+    // capture.rs). Both in use, both dots, green beside orange (the owner,
+    // 2026-11-16; before, as iOS, the green one alone). Open, the words too.
+    in property <bool> cam;
+    in property <bool> mic;
     in property <string> capture-label;
+    property <bool> capturing: root.cam || root.mic;
+    // The open island's dots: 7 px each, 4 px apart.
+    property <length> dots-w: root.cam && root.mic ? 18px : 7px;
 
     // The open island without a card. `ov-who` is empty without a session.
     in property <string> ov-who;
@@ -768,15 +772,28 @@ export component Island inherits Window {
             }
         }
 
-        // Folded: the microphone's or the camera's dot, at the right end,
-        // as far from the edge as the orb's middle is on the left.
-        if root.capture > 0 : Rectangle {
-            x: parent.width - 32px - 4px;
+        // Folded: the dots at the right end, the outer one as far from the
+        // edge as the orb's middle is on the left. The microphone's keeps its
+        // place there when the camera comes in beside it.
+        if root.capturing : Rectangle {
+            x: parent.width - 32px - 4px - 12px;
             y: (32px - 8px) / 2;
-            width: 8px;
+            width: 20px;
             height: 8px;
-            border-radius: 4px;
-            background: root.capture == 2 ? #30d158 : #ff9f0a;
+            if root.cam : Rectangle {
+                x: root.mic ? 0 : 12px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: #30d158;
+            }
+            if root.mic : Rectangle {
+                x: 12px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: #ff9f0a;
+            }
             opacity: root.open ? 0 : 1;
             animate opacity {
                 duration: root.open ? 225ms : 325ms;
@@ -880,7 +897,7 @@ export component Island inherits Window {
             y: 13px;
             // Clear of the buttons at the top right, and of what uses the
             // microphone or the camera.
-            width: parent.width - 112px - 92px - (root.capture > 0 ? capture-words.preferred-width + 31px : 0px);
+            width: parent.width - 112px - 92px - (root.capturing ? capture-words.preferred-width + root.dots-w + 24px : 0px);
             height: 15px;
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
@@ -907,21 +924,33 @@ export component Island inherits Window {
         }
         // Open, at the top left of the buttons: what uses the microphone or
         // the camera, with its dot.
-        if root.capture > 0 && root.card == CardKind.none && !root.note-open : HorizontalLayout {
+        if root.capturing && root.card == CardKind.none && !root.note-open : HorizontalLayout {
             x: parent.width - 92px - self.width;
             y: 13px;
-            width: min(capture-words.preferred-width + 15px, 280px);
+            width: min(capture-words.preferred-width + root.dots-w + 8px, 280px);
             height: 15px;
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
             Rectangle {
-                y: 4px;
-                width: 7px;
-                height: 7px;
-                border-radius: 3.5px;
-                background: root.capture == 2 ? #30d158 : #ff9f0a;
+                width: root.dots-w;
+                if root.cam : Rectangle {
+                    x: 0;
+                    y: 4px;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: #30d158;
+                }
+                if root.mic : Rectangle {
+                    x: root.cam ? 11px : 0;
+                    y: 4px;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: #ff9f0a;
+                }
             }
             Text {
                 text: root.capture-label;

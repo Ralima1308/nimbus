@@ -1018,9 +1018,10 @@ fn apply(ui: &Island) {
     }
     show_middle(ui, effects);
     MODEL.with_borrow(|m| {
-        // The camera's green dot, else the microphone's orange one.
+        // The camera's green dot and the microphone's orange one.
         let capture = m.capture();
-        ui.set_capture(if !capture.cam.is_empty() { 2 } else if !capture.mic.is_empty() { 1 } else { 0 });
+        ui.set_cam(!capture.cam.is_empty());
+        ui.set_mic(!capture.mic.is_empty());
         ui.set_capture_label(capture_label(capture).into());
         ui.set_music(m.song().is_some());
         if let Some(song) = m.song() {
