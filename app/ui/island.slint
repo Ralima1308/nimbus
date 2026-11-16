@@ -677,6 +677,11 @@ export component Island inherits Window {
     changed orb-x-to => { root.shape-moved(); }
     changed orb-y-to => { root.shape-moved(); }
     changed orb-w-to => { root.shape-moved(); }
+    // Open, a card takes the orb's place: the note, do not disturb's card,
+    // a notification's (its logo). main.rs keeps the orb still behind it.
+    out property <bool> orb-hidden: root.open && (root.note-open || root.card == CardKind.notice
+        || (root.dnd-shown && root.card == CardKind.none));
+    changed orb-hidden => { root.shape-moved(); }
     // The open content fades in and out with the island, as Coucou's
     // (#content, 200 ms). Opening, it waits 120 ms for the island to grow
     // nearly as wide as the cards, so none shows cut at the island's side.
@@ -1537,9 +1542,7 @@ export component Island inherits Window {
             visible: !root.picturing;
             // Do not disturb: pale while on; open, its card shows the moon
             // instead. A notification's card has the app's logo in its place.
-            opacity: root.open && (root.note-open || root.card == CardKind.notice) ? 0
-                : root.open && root.dnd-shown && root.card == CardKind.none ? 0
-                : root.dnd ? 0.45 : 1;
+            opacity: root.orb-hidden ? 0 : root.dnd ? 0.45 : 1;
             animate opacity { duration: 220ms; }
         }
     }

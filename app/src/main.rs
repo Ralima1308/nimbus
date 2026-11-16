@@ -91,6 +91,8 @@ thread_local! {
     static SHAPE: RefCell<motion::Shape> = RefCell::new(motion::Shape::new([0.0; 6], Instant::now()));
     /// Draws the shape every 16 ms while it moves, and stops once it rests.
     static SHAPE_FRAMES: Timer = Timer::default();
+    /// The orb is behind a card (island.slint's `orb-hidden`), as last seen.
+    static ORB_HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// The clock's cells of what stands in the middle and of what leaves it.
     static CELLS: [Rc<VecModel<ClockCell>>; 2] = [Rc::new(VecModel::default()), Rc::new(VecModel::default())];
     /// The island's window, for taking and giving back the keyboard.
@@ -121,10 +123,6 @@ thread_local! {
     /// not disturb, up while that is on. None again each time the island
     /// opens: while it folds, the open content fades out as it stood.
     static DND_CARD: Cell<Option<bool>> = const { Cell::new(None) };
-    /// The open island has been taller than "Alles ruhig" since it opened, so
-    /// it stays so until it opens again: shrinking, it would leave the pointer
-    /// below it and fold. Like DND_CARD, set anew each time the island opens.
-    static TALL: Cell<bool> = const { Cell::new(false) };
     /// Drops the picture of the card going once it has faded out.
     static GHOST: Timer = Timer::default();
     /// The island holds Esc (hotkeys.rs): it steps back alone, and the poll
@@ -707,15 +705,27 @@ fn shape_targets(ui: &Island) -> [f32; 6] {
 /// (as the last apply read them). Each target has its own `changed`, so after
 /// the first call of one change the others find nothing new to draw.
 fn follow_shape(ui: &Island) {
-    let to = shape_targets(ui);
+    let mut to = shape_targets(ui);
     let still = ui.get_reduce_motion();
+    // The orb behind a card (the note, do not disturb's, a notification's)
+    // stays as it was, and comes back into the open island already at its
+    // new place and size: it grew and shrank as it faded (the owner,
+    // 2026-11-16). Folding, it springs as ever.
+    let hidden = ui.get_orb_hidden();
+    let back = ORB_HIDDEN.replace(hidden) && !hidden && ui.get_open();
     let moved = SHAPE.with_borrow_mut(|s| {
         if still {
             s.set(to);
-            true
-        } else {
-            s.aim(to, Instant::now())
+            return true;
         }
+        if hidden {
+            to[3..].copy_from_slice(&s.targets()[3..]);
+        }
+        let moved = s.aim(to, Instant::now());
+        if back {
+            s.place_orb([to[3], to[4], to[5]]);
+        }
+        moved || back
     });
     if moved {
         draw_shape(ui);
@@ -886,11 +896,9 @@ fn card_picture(ui: &Island) -> Option<Ghost> {
 fn move_cards(ui: &Island, effects: bool) {
     let open = MODEL.with_borrow(|m| m.view() == state::View::Open);
     if open && PLACE.with_borrow(|p| p.is_none()) {
-        // Opening: do not disturb's card follows do not disturb again, and
-        // the island is as tall as what it shows. Not on folding, so the open
-        // content fades out as it stood.
+        // Opening: do not disturb's card follows do not disturb again. Not on
+        // folding, so the open content fades out as it stood.
         DND_CARD.set(None);
-        TALL.set(false);
     }
     let after = card_place();
     let before = PLACE.replace(open.then(|| after.clone()));
@@ -1031,12 +1039,10 @@ fn apply(ui: &Island) {
         }
     });
     // "Alles ruhig": nothing in the card place, no session. The open island
-    // is shorter then, but only as it opens (TALL).
+    // is shorter then, also after a taller card went (the pointer poll keeps
+    // the space it left).
     let quiet = card_place() == motion::Place::Overview && MODEL.with_borrow(|m| m.overview().is_none());
-    if view == state::View::Open && !quiet {
-        TALL.set(true);
-    }
-    ui.set_calm(quiet && !TALL.get());
+    ui.set_calm(quiet);
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
     MODEL.with_borrow(|m| {
@@ -1434,6 +1440,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let esc_wanted = Cell::new(false);
         let ticks = Cell::new(0u32);
         let game = Cell::new(false);
+        // How far down the open island reaches for the pointer (below).
+        let reach = Cell::new(0.0f32);
         poll.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut p = POINT { x: 0, y: 0 };
@@ -1450,14 +1458,25 @@ fn main() -> Result<(), slint::PlatformError> {
             let at = ui.window().position();
             let scale = ui.window().scale_factor();
             let (x, y) = ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale);
-            let (w, h) = if ui.get_open() { (640.0, ui.get_open_h()) } else { (288.0, 32.0) };
+            let within = |w: f32, h: f32| x >= (PANEL_W - w) / 2.0 && x <= (PANEL_W + w) / 2.0 && (0.0..=h).contains(&y);
+            // Open, the island also covers what it has just left: shrinking
+            // (Esc from the note or do not disturb's card to "Alles ruhig")
+            // would leave a still pointer below it and fold it. That space
+            // counts until the pointer has been over the island as it is now.
+            let (w, h) = if ui.get_open() {
+                let open_h = ui.get_open_h();
+                if within(640.0, open_h) || reach.get() < open_h {
+                    reach.set(open_h);
+                }
+                (640.0, reach.get())
+            } else {
+                reach.set(0.0);
+                (288.0, 32.0)
+            };
             // In game mode the pointer never counts as over the island (the
             // note with the keyboard aside, which a shortcut brought up): it
             // does not open, and clicks go through to the game.
-            let inside = x >= (PANEL_W - w) / 2.0
-                && x <= (PANEL_W + w) / 2.0
-                && (0.0..=h).contains(&y)
-                && (!game.get() || NOTE_KEYS.get());
+            let inside = within(w, h) && (!game.get() || NOTE_KEYS.get());
             let pressed = |key| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
             // Whether the island is the window in front: asked only while the
             // note has the keyboard, the one time it counts.

@@ -149,6 +149,19 @@ impl Shape {
         self.values = to.map(Tracked::new);
     }
 
+    /// The orb (its x, y and width) at `to` at once while the island moves
+    /// on: it comes back from behind a card already in its place.
+    pub fn place_orb(&mut self, to: [f32; 3]) {
+        for (v, to) in self.values[3..].iter_mut().zip(to) {
+            *v = Tracked::new(to);
+        }
+    }
+
+    /// Where each value is heading.
+    pub fn targets(&self) -> [f32; 6] {
+        self.values.map(|v| v.target)
+    }
+
     /// Where it stands at `now`, and whether it still moves.
     pub fn frame(&mut self, now: Instant) -> ([f32; 6], bool) {
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
@@ -494,6 +507,19 @@ mod tests {
         assert!(frames.iter().any(|f| f[1] > 212.0));
         let frames = run(taller, OPEN);
         assert!(frames.iter().all(|f| f[1] >= 160.0));
+    }
+
+    #[test]
+    fn the_orb_placed_at_once_leaves_the_island_moving() {
+        let t0 = Instant::now();
+        let mut shape = Shape::new(OPEN, t0);
+        let calm = [640.0, 112.0, 22.0, 43.0, 51.0, 40.0];
+        shape.aim(calm, t0);
+        shape.place_orb([43.0, 51.0, 40.0]);
+        let (now, moving) = shape.frame(t0 + std::time::Duration::from_millis(48));
+        assert_eq!(&now[3..], &[43.0, 51.0, 40.0]);
+        assert!(moving && now[1] > 112.0, "the island still shrinks");
+        assert_eq!(shape.targets(), calm);
     }
 
     #[test]
