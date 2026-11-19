@@ -25,7 +25,8 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
@@ -45,6 +46,7 @@ mod finder;
 mod hotkeys;
 mod instance;
 mod log;
+mod meter;
 mod middle;
 mod motion;
 mod music;
@@ -93,6 +95,15 @@ thread_local! {
     static SHAPE_FRAMES: Timer = Timer::default();
     /// The orb is behind a card (island.slint's `orb-hidden`), as last seen.
     static ORB_HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// The music at the folded island's right end, every
+    /// 66 ms while Spotify plays and the folded island shows; the level is
+    /// read on the listener's thread (meter.rs).
+    static MUSIC: Timer = Timer::default();
+    static LISTENER: RefCell<Option<meter::Listener>> = const { RefCell::new(None) };
+    /// The model's glances, the call and away, as last played and shown.
+    static LAST_GLANCES: Cell<u32> = const { Cell::new(0) };
+    static LAST_CALL: Cell<bool> = const { Cell::new(false) };
+    static LAST_AWAY: Cell<bool> = const { Cell::new(false) };
     /// The clock's cells of what stands in the middle and of what leaves it.
     static CELLS: [Rc<VecModel<ClockCell>>; 2] = [Rc::new(VecModel::default()), Rc::new(VecModel::default())];
     /// The island's window, for taking and giving back the keyboard.
@@ -152,7 +163,7 @@ fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) 
     if let Some(s) = &song {
         MIDDLE.with_borrow_mut(|m| m.song(&s.title, &s.artist));
     }
-    MODEL.with_borrow_mut(|m| m.set_song(song));
+    MODEL.with_borrow_mut(|m| m.set_song(song, Instant::now()));
     apply(ui);
 }
 
@@ -661,6 +672,8 @@ fn show_middle(ui: &Island, effects: bool) {
     let content = match folded {
         state::Folded::Dnd(minutes) => middle::Content::Dnd(minutes.map(|m| format!("{m} min")).unwrap_or_default()),
         state::Folded::Power(power) => middle::Content::Power(power),
+        // What was missed, white as a calm session's line.
+        state::Folded::Back(line) => middle::Content::Session(state::Orb::Idle, line),
         state::Folded::Session(orb, line) => middle::Content::Session(orb, line),
         state::Folded::Song(song) => middle::Content::Song(song),
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
@@ -753,6 +766,49 @@ fn draw_shape(ui: &Island) {
             });
         }
     });
+}
+
+/// While Spotify plays and the island is folded on screen, its bars follow
+/// the music, 15 times a second: each frame costs about 2 ms (measured
+/// 2026-11-18), so half a px steps, and nothing is set that did not change,
+/// so silence draws nothing. Nothing moves while the owner is away: the orb
+/// sleeps, nobody looks. Without motion effects the bars stand at 6, 10, 8,
+/// 12 px. (The orb's ring swelled with the music too until the owner saw
+/// none of it beside the bars, 2026-11-19.)
+fn show_music(ui: &Island, folded: bool, effects: bool) {
+    let (playing, away) = MODEL.with_borrow(|m| (m.music_wide(), m.away()));
+    MUSIC.with(|t| {
+        if !(playing && folded && effects && !away) {
+            t.stop();
+            LISTENER.set(None);
+            set_bars(ui, if effects { [4.0; 4] } else { [6.0, 10.0, 8.0, 12.0] });
+            return;
+        }
+        if t.running() {
+            return;
+        }
+        LISTENER.set(Some(meter::Listener::start()));
+        let start = Instant::now();
+        let mut shown = [4.0f32; 4];
+        let weak = ui.as_weak();
+        t.start(TimerMode::Repeated, Duration::from_millis(66), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let level = LISTENER.with_borrow(|l| l.as_ref().map_or(0.0, |l| l.level()));
+            let to = meter::bars(level, start.elapsed().as_secs_f32());
+            let next: [f32; 4] = std::array::from_fn(|i| motion::settle(shown[i], to[i], 0.5));
+            if next != shown {
+                shown = next;
+                set_bars(&ui, shown);
+            }
+        });
+    });
+}
+
+fn set_bars(ui: &Island, [a, b, c, d]: [f32; 4]) {
+    ui.set_bar_0(a);
+    ui.set_bar_1(b);
+    ui.set_bar_2(c);
+    ui.set_bar_3(d);
 }
 
 /// One layer of the middle for the island, its clock's cells put into `cells`
@@ -1031,6 +1087,35 @@ fn apply(ui: &Island) {
         ui.set_cam(!capture.cam.is_empty());
         ui.set_mic(!capture.mic.is_empty());
         ui.set_capture_label(capture_label(capture).into());
+        // In a call the orb at rest wears the dot's colour, the camera's
+        // first, and ticks once as the call starts.
+        let call = !capture.cam.is_empty() || !capture.mic.is_empty();
+        ui.set_rest_color(if !capture.cam.is_empty() {
+            slint::Color::from_rgb_u8(0x30, 0xd1, 0x58)
+        } else if call {
+            slint::Color::from_rgb_u8(0xff, 0x9f, 0x0a)
+        } else {
+            slint::Color::from_rgb_u8(0xf5, 0xf6, 0xf8)
+        });
+        if !LAST_CALL.replace(call) && call && orb == state::Orb::Idle && effects {
+            let n = ui.get_orb_ticks() + 1;
+            ui.set_orb_ticks(n);
+            ui.set_orb_tick_run(n as f32);
+        }
+        // A glance for each notification without a card.
+        if LAST_GLANCES.replace(m.glances()) != m.glances() && effects {
+            let n = ui.get_glances() + 1;
+            ui.set_glances(n);
+            ui.set_glance_run(n as f32);
+        }
+        // Asleep while the owner is away; back, it wakes with a tick.
+        if LAST_AWAY.replace(m.away()) && !m.away() && orb == state::Orb::Idle && effects {
+            let n = ui.get_orb_ticks() + 1;
+            ui.set_orb_ticks(n);
+            ui.set_orb_tick_run(n as f32);
+        }
+        ui.set_asleep(m.away());
+        ui.set_music_wide(m.music_wide());
         ui.set_music(m.song().is_some());
         if let Some(song) = m.song() {
             ui.set_song_title(song.title.as_str().into());
@@ -1045,6 +1130,7 @@ fn apply(ui: &Island) {
     ui.set_calm(quiet);
     ui.set_open(view == state::View::Open);
     ui.set_shown(view != state::View::Hidden);
+    show_music(ui, view == state::View::Compact, effects);
     MODEL.with_borrow(|m| {
         show_card(ui, m.card(), m.notice());
         show_overview(ui, m.overview());
@@ -1444,16 +1530,34 @@ fn main() -> Result<(), slint::PlatformError> {
         let reach = Cell::new(0.0f32);
         poll.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = weak.upgrade() else { return };
-            let mut p = POINT { x: 0, y: 0 };
-            if unsafe { GetCursorPos(&mut p) } == 0 {
-                return;
-            }
-            // Game mode, read about once a second (game_in_front).
+            // Game mode and the owner away, read about once a second
+            // (game_in_front, state::is_away); before the pointer, which
+            // cannot be read while the session is locked.
             if ticks.replace(ticks.get().wrapping_add(1)) % 60 == 0 {
                 let now_game = game_in_front();
                 if game.replace(now_game) != now_game {
                     log::line(if now_game { "game mode on: a full-screen app is in front" } else { "game mode off" });
+                    // Music neither keeps nor brings the island over it.
+                    MODEL.with_borrow_mut(|m| m.set_full_screen(now_game, Instant::now()));
+                    apply(&ui);
                 }
+                let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+                let idle = if unsafe { GetLastInputInfo(&mut input) } != 0 {
+                    Duration::from_millis(u64::from(unsafe { GetTickCount() }.wrapping_sub(input.dwTime)))
+                } else {
+                    Duration::ZERO
+                };
+                let call = MODEL.with_borrow(|m| !m.capture().mic.is_empty() || !m.capture().cam.is_empty());
+                let away = state::is_away(idle, call, now_game);
+                if MODEL.with_borrow(|m| m.away()) != away {
+                    log::line(if away { "away: Nimbus sleeps" } else { "back" });
+                    MODEL.with_borrow_mut(|m| m.set_away(away, Instant::now()));
+                    apply(&ui);
+                }
+            }
+            let mut p = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut p) } == 0 {
+                return;
             }
             let at = ui.window().position();
             let scale = ui.window().scale_factor();
@@ -1471,7 +1575,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 (640.0, reach.get())
             } else {
                 reach.set(0.0);
-                (288.0, 32.0)
+                // Folded: 288 × 36, wider while music plays.
+                (ui.get_island_w_to(), ui.get_island_h_to())
             };
             // In game mode the pointer never counts as over the island (the
             // note with the keyboard aside, which a shortcut brought up): it

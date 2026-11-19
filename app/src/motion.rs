@@ -418,6 +418,18 @@ pub fn neck(cx: f32, yb: f32, bar: &Bar) -> Option<(String, String)> {
     Some((fill, format!("{} {}", side(-1.0), side(1.0))))
 }
 
+/// One frame of a value of the music's bars on its way to `to`, in
+/// steps of `step`: up at once, down by 30 % of the way but at least one step,
+/// so it lands and then stays (a value that does not change draws nothing).
+pub fn settle(shown: f32, to: f32, step: f32) -> f32 {
+    let to = (to / step).round() * step;
+    if to >= shown {
+        to
+    } else {
+        (shown - ((shown - to) * 0.3).max(step)).max(to)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,7 +444,7 @@ mod tests {
         assert!((1..200).all(|i| spring(i as f32 * 5.0, 280.0, 0.0) <= 1.0));
     }
 
-    const FOLDED: [f32; 6] = [288.0, 32.0, 14.0, 19.0, 3.0, 26.0];
+    const FOLDED: [f32; 6] = [288.0, 36.0, 16.0, 17.0, 3.0, 30.0];
     const OPEN: [f32; 6] = [640.0, 160.0, 22.0, 34.0, 66.0, 58.0];
 
     /// The shape from `from` heading for `to`, frame by frame every 16 ms:
@@ -661,5 +673,18 @@ mod tests {
         assert!(frames.windows(2).all(|w| w[1].w <= w[0].w + 0.01), "it only narrows");
         assert!(frames.iter().any(|b| neck(360.0, 31.0, b).is_some()), "the neck forms again");
         assert_eq!(search_bar(BAR_CLOSE_MS, false), Bar::GONE);
+    }
+
+    #[test]
+    fn the_music_rises_at_once_falls_softly_and_lands_in_steps() {
+        assert_eq!(settle(4.0, 11.3, 0.5), 11.5, "up at once, to half a px");
+        assert_eq!(settle(14.0, 4.0, 0.5), 11.0, "down by 30 % of the way");
+        assert_eq!(settle(4.5, 4.0, 0.5), 4.0, "at least a step: it lands");
+        let mut h = 14.0;
+        for _ in 0..20 {
+            h = settle(h, 4.0, 0.5);
+        }
+        assert_eq!(h, 4.0, "and stays");
+        assert_eq!(settle(0.0, 0.73, 0.05), 0.75);
     }
 }

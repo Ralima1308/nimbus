@@ -36,6 +36,54 @@ pub const NOTICE_FOR: Duration = Duration::from_secs(3);
 pub const DOWNLOAD_FOR: Duration = Duration::from_secs(8);
 /// How long the power line stands in the folded middle.
 pub const POWER_FOR: Duration = Duration::from_secs(4);
+/// Without keyboard or mouse this long, the owner is away and Nimbus sleeps
+/// (the owner, 2026-11-18: "Paar Minuten kein Tastendruck?").
+pub const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Back, what was missed stands in the folded middle this long.
+pub const BACK_FOR: Duration = Duration::from_secs(6);
+
+/// Whether the owner is away: `AWAY_AFTER` without keyboard or mouse while
+/// no call runs and nothing fills the screen (a video or a call is watched or
+/// listened to without a key). A locked session counts the same way: telling
+/// a lock by a missing foreground window failed both ways on the laptop
+/// (2026-11-19: locked, Windows still named one; unlocking, it named none for
+/// a moment, and Nimbus fell asleep again a second after waking).
+pub fn is_away(idle: Duration, call: bool, full_screen: bool) -> bool {
+    idle >= AWAY_AFTER && !call && !full_screen
+}
+
+/// What happened while the owner was away.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Missed {
+    finished: u32,
+    failed: u32,
+    notices: u32,
+    downloads: u32,
+}
+
+impl Missed {
+    /// "Verpasst · 2 fertig" for one kind; of several, the first two, as
+    /// "1 fertig · 2 Nachrichten": the folded middle holds about 180 px, and
+    /// more was cut with an ellipsis that ate the counts (the review of
+    /// 2026-11-19). None when nothing happened.
+    fn line(&self) -> Option<String> {
+        let one = |n: u32, single: &str, more: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { single } else { more }));
+        let parts: Vec<String> = [
+            one(self.finished, "fertig", "fertig"),
+            one(self.failed, "Fehler", "Fehler"),
+            one(self.notices, "Nachricht", "Nachrichten"),
+            one(self.downloads, "Download", "Downloads"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        match parts.as_slice() {
+            [] => None,
+            [one] => Some(format!("Verpasst · {one}")),
+            [first, second, ..] => Some(format!("{first} · {second}")),
+        }
+    }
+}
 
 /// Agents whose permission requests the relay waits on (hook/src/reply.rs
 /// `takes_decisions`; Claude's desktop app runs the same hooks as Claude Code).
@@ -380,6 +428,15 @@ pub struct Model {
     capture: Capture,
     /// The power line and until when it stands.
     power: Option<(Power, Instant)>,
+    /// The owner is away (`is_away`): Nimbus sleeps and counts what happens.
+    away: bool,
+    missed: Missed,
+    /// Back: what was missed, and until when it stands.
+    back: Option<(String, Instant)>,
+    /// How often the orb has glanced at a notification without a card.
+    glances: u32,
+    /// A full-screen app is in front (main.rs's game mode).
+    full_screen: bool,
 }
 
 /// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
@@ -401,6 +458,8 @@ pub enum Folded {
     /// The minutes left, None without an end.
     Dnd(Option<u64>),
     Power(Power),
+    /// Back after being away: what was missed (`Missed::line`).
+    Back(String),
     Session(Orb, String),
     Song(String),
     Clock,
@@ -444,6 +503,38 @@ impl Model {
             searching: false,
             capture: Capture::default(),
             power: None,
+            away: false,
+            missed: Missed::default(),
+            back: None,
+            glances: 0,
+            full_screen: false,
+        }
+    }
+
+    /// Counts the orb's glances: main.rs plays one for each new count.
+    pub fn glances(&self) -> u32 {
+        self.glances
+    }
+
+    pub fn away(&self) -> bool {
+        self.away
+    }
+
+    /// The owner went away or came back (main.rs asks `is_away` once a
+    /// second). Back, what was missed stands in the folded middle for
+    /// `BACK_FOR` and brings a hidden island back; with nothing missed
+    /// Nimbus only wakes.
+    pub fn set_away(&mut self, away: bool, now: Instant) {
+        if away == self.away {
+            return;
+        }
+        self.away = away;
+        let missed = std::mem::take(&mut self.missed);
+        if !away {
+            if let Some(line) = missed.line() {
+                self.back = Some((line, now + BACK_FOR));
+                self.reveal(now);
+            }
         }
     }
 
@@ -487,8 +578,20 @@ impl Model {
     /// its card, or waits behind Claude's card or the open note (the newest
     /// only). Do not disturb drops it: Windows keeps it in its centre.
     pub fn on_notice(&mut self, notice: Notice, now: Instant) {
-        if !self.notices_on || !self.notice_apps.contains(&notice.app_id) {
+        if !self.notices_on {
             return;
+        }
+        // From an app without a card, the orb glances at it, as someone
+        // looks up at a sound (the owner, 2026-11-19: Nimbus did nothing
+        // outside agent coding). Not under do not disturb, not while hidden.
+        if !self.notice_apps.contains(&notice.app_id) {
+            if self.dnd == Dnd::Off && self.view != View::Hidden {
+                self.glances += 1;
+            }
+            return;
+        }
+        if self.away {
+            self.missed.notices += 1;
         }
         self.take_notice(notice, now);
     }
@@ -496,6 +599,9 @@ impl Model {
     /// A finished download (main.rs passes only those it is to show): its
     /// card as a notification's, with "Verwerfen" and "Öffnen".
     pub fn on_download(&mut self, notice: Notice, now: Instant) {
+        if self.away {
+            self.missed.downloads += 1;
+        }
         self.take_notice(notice, now);
     }
 
@@ -636,9 +742,50 @@ impl Model {
         }
     }
 
-    /// Spotify's song changed, started, paused, or went away.
-    pub fn set_song(&mut self, song: Option<Song>) {
+    /// Spotify's song changed, started, paused, or went away. Music keeps
+    /// Nimbus on screen (the owner, 2026-11-19: "man übersieht ihn", it hid a
+    /// minute after every fold): starting to play brings a hidden island back
+    /// (a new song alone does not), and once it pauses the folded island's
+    /// minute runs again. Not under do not disturb.
+    pub fn set_song(&mut self, song: Option<Song>, now: Instant) {
+        let was = self.playing();
         self.song = song;
+        let is = self.playing();
+        if is && !was && !self.full_screen {
+            self.reveal(now);
+        }
+        if was && !is {
+            self.start_minute(now);
+        }
+    }
+
+    /// A full-screen app came to the front or went (main.rs's game mode):
+    /// music then neither keeps nor brings the island over it, and its
+    /// minute starts (the review of 2026-11-19: it stood over games).
+    pub fn set_full_screen(&mut self, full: bool, now: Instant) {
+        self.full_screen = full;
+        if full {
+            self.start_minute(now);
+        }
+    }
+
+    /// Music no longer keeps the folded island: its minute starts, unless
+    /// something else holds it (the pointer, the search bar, a card folded
+    /// with "Später") or the minute already runs.
+    fn start_minute(&mut self, now: Instant) {
+        if self.view == View::Compact && self.hide_at.is_none() && self.card.is_none() && !self.hovered && !self.searching {
+            self.hide_at = Some(now + HIDE_AFTER);
+        }
+    }
+
+    fn playing(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.playing)
+    }
+
+    /// The folded island widens while Spotify plays and shows it (the
+    /// owner, 2026-11-19, in place of the blob of PR #43).
+    pub fn music_wide(&self) -> bool {
+        self.playing()
     }
 
     /// The song for the open island's bar, playing or paused.
@@ -653,6 +800,11 @@ impl Model {
         if let Some((power, until)) = self.power {
             if until > now {
                 return Folded::Power(power);
+            }
+        }
+        if let Some((line, until)) = &self.back {
+            if *until > now {
+                return Folded::Back(line.clone());
             }
         }
         if let Some((orb, line)) = self.line() {
@@ -742,6 +894,7 @@ impl Model {
             .chain(self.dnd_minute_at)
             .chain(self.notice_until())
             .chain(self.power.map(|(_, until)| until))
+            .chain(self.back.as_ref().map(|(_, until)| *until))
             .min()
     }
 
@@ -763,9 +916,13 @@ impl Model {
         if self.power.is_some_and(|(_, until)| until <= now) {
             self.power = None;
         }
+        if self.back.as_ref().is_some_and(|(_, until)| *until <= now) {
+            self.back = None;
+        }
         if self.hide_at.is_some_and(|at| at <= now) {
             self.hide_at = None;
-            if self.view == View::Compact {
+            // Music keeps it on screen; its minute starts once the song pauses.
+            if self.view == View::Compact && !(self.playing() && self.dnd == Dnd::Off && !self.full_screen) {
                 self.view = View::Hidden;
             }
         }
@@ -1062,6 +1219,13 @@ impl Model {
         if let Some(orb) = orb {
             session.orb = orb;
             session.idle_at = (orb == Orb::Finished).then(|| now + FINISHED_FOR);
+        }
+        if self.away {
+            match orb {
+                Some(Orb::Finished) => self.missed.finished += 1,
+                Some(Orb::Error) => self.missed.failed += 1,
+                _ => {}
+            }
         }
         if reveals {
             self.reveal(now);
@@ -1539,6 +1703,18 @@ mod tests {
     }
 
     #[test]
+    fn a_card_folded_with_later_stays_on_screen_when_the_music_pauses() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }), now);
+        bash(&mut m, "r1", now);
+        m.later();
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: false }), now);
+        m.tick(now + HIDE_AFTER * 2);
+        assert_eq!(m.view(), View::Compact, "the request still waits");
+    }
+
+    #[test]
     fn later_folds_the_card_and_keeps_the_island_on_screen() {
         let now = Instant::now();
         let mut m = Model::new();
@@ -1912,14 +2088,14 @@ mod tests {
     fn a_playing_song_stands_where_the_clock_is() {
         let mut m = Model::new();
         assert_eq!(m.folded(Instant::now()), Folded::Clock);
-        m.set_song(song(true));
+        m.set_song(song(true), Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Song("Kids · MGMT".into()));
     }
 
     #[test]
     fn a_paused_song_leaves_the_clock() {
         let mut m = Model::new();
-        m.set_song(song(false));
+        m.set_song(song(false), Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Clock);
         assert!(m.song().is_some(), "the open island's bar still has it");
     }
@@ -1928,7 +2104,7 @@ mod tests {
     fn the_session_comes_before_the_song() {
         let now = Instant::now();
         let mut m = Model::new();
-        m.set_song(song(true));
+        m.set_song(song(true), now);
         tool(&mut m, "a", "PreToolUse", "Edit", json!({ "file_path": "C:\\x\\state.rs" }), now);
         assert_eq!(m.folded(Instant::now()), Folded::Session(Orb::Working, "Edit · state.rs".into()));
         event(&mut m, "Interrupt", "a", now);
@@ -1936,11 +2112,81 @@ mod tests {
     }
 
     #[test]
+    fn music_keeps_the_folded_island_on_screen() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(song(true), now);
+        m.mouse_entered();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Compact, "it plays: Nimbus stays");
+        let t = now + HIDE_AFTER * 2;
+        m.set_song(song(false), t);
+        m.tick(t + HIDE_AFTER - Duration::from_secs(1));
+        assert_eq!(m.view(), View::Compact, "paused: its minute runs");
+        m.tick(t + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn music_starting_brings_a_hidden_island_back() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_entered();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.set_song(song(false), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "loaded, not playing");
+        m.set_song(song(true), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn under_do_not_disturb_music_neither_keeps_nor_brings_back_the_island() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(song(true), now);
+        m.set_dnd(Dnd::Endless, now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.set_song(song(false), now + HIDE_AFTER);
+        m.set_song(song(true), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+    }
+
+    #[test]
+    fn music_neither_keeps_nor_brings_the_island_over_a_full_screen_app() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_song(song(true), now);
+        m.set_full_screen(true, now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "its minute ran over the game");
+        m.set_song(song(false), now + HIDE_AFTER);
+        m.set_song(song(true), now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "music starting does not bring it over the game");
+        m.set_full_screen(false, now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden, "the game ending does not bring it either");
+    }
+
+    #[test]
+    fn the_island_widens_while_music_plays() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        assert!(!m.music_wide());
+        m.set_song(song(true), now);
+        assert!(m.music_wide());
+        m.set_song(song(false), now);
+        assert!(!m.music_wide(), "paused");
+    }
+
+    #[test]
     fn a_song_without_an_artist_shows_its_title_alone() {
         let mut m = Model::new();
-        m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true }));
+        m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true }), Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Song("Advertisement".into()));
-        m.set_song(None);
+        m.set_song(None, Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Clock);
         assert!(m.song().is_none());
     }
@@ -1977,7 +2223,7 @@ mod tests {
     fn do_not_disturb_stands_before_the_session_and_the_song() {
         let now = Instant::now();
         let mut m = Model::new();
-        m.set_song(song(true));
+        m.set_song(song(true), now);
         event(&mut m, "PreToolUse", "a", now);
         m.set_dnd(Dnd::Endless, now);
         assert_eq!(m.folded(now), Folded::Dnd(None));
@@ -2107,6 +2353,83 @@ mod tests {
 
     fn shown(m: &Model) -> Option<(&str, u32)> {
         m.notice().map(|n| (n.notice.title.as_str(), n.more))
+    }
+
+    #[test]
+    fn a_notification_without_a_card_makes_nimbus_glance() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.on_notice(notice("chat", "Hallo"), now);
+        assert_eq!(m.glances(), 1);
+        m.on_notice(notice("mail", "Eins"), now);
+        assert_eq!(m.glances(), 1, "its card shows instead");
+        m.set_dnd(Dnd::Endless, now);
+        m.on_notice(notice("chat", "Still"), now);
+        assert_eq!(m.glances(), 1, "do not disturb");
+        m.set_dnd(Dnd::Off, now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.on_notice(notice("chat", "Versteckt"), now + HIDE_AFTER);
+        assert_eq!(m.glances(), 1, "nobody would see it");
+    }
+
+    #[test]
+    fn away_after_five_quiet_minutes() {
+        assert!(!is_away(AWAY_AFTER - Duration::from_secs(1), false, false));
+        assert!(is_away(AWAY_AFTER, false, false));
+        assert!(!is_away(AWAY_AFTER * 3, true, false), "in a call");
+        assert!(!is_away(AWAY_AFTER * 3, false, true), "a full-screen video");
+    }
+
+    #[test]
+    fn back_it_tells_what_was_missed_for_a_few_seconds() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.set_away(true, now);
+        assert!(m.away());
+        event(&mut m, "UserPromptSubmit", "a", now);
+        event(&mut m, "Stop", "a", now);
+        event(&mut m, "UserPromptSubmit", "b", now);
+        event(&mut m, "StopFailure", "b", now);
+        m.on_notice(notice("mail", "Eins"), now);
+        m.on_notice(notice("mail", "Zwei"), now);
+        m.on_notice(notice("chat", "Nicht eingeschaltet"), now);
+        m.on_download(download("bericht.pdf"), now);
+        m.set_away(false, now);
+        assert!(!m.away());
+        // The folded middle holds about 180 px: of several kinds the first two.
+        let back = "1 fertig · 1 Fehler";
+        assert_eq!(m.folded(now), Folded::Back(back.into()));
+        assert!(m.next_deadline().is_some_and(|at| at <= now + BACK_FOR), "a wake-up for its end");
+        m.tick(now + BACK_FOR);
+        assert_ne!(m.folded(now + BACK_FOR), Folded::Back(back.into()));
+    }
+
+    #[test]
+    fn back_after_nothing_happened_it_only_wakes() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_entered();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        m.set_away(true, now + HIDE_AFTER);
+        m.set_away(false, now + HIDE_AFTER);
+        assert_eq!(m.folded(now + HIDE_AFTER), Folded::Clock);
+        assert_eq!(m.view(), View::Hidden, "nothing to tell: it stays hidden");
+    }
+
+    #[test]
+    fn what_was_missed_stands_after_the_power_line_and_before_the_session() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.set_away(true, now);
+        event(&mut m, "UserPromptSubmit", "a", now);
+        event(&mut m, "Stop", "a", now);
+        event(&mut m, "UserPromptSubmit", "a", now);
+        m.set_away(false, now);
+        assert_eq!(m.folded(now), Folded::Back("Verpasst · 1 fertig".into()), "before the working line");
+        m.on_power(Power::Charging(78), now);
+        assert_eq!(m.folded(now), Folded::Power(Power::Charging(78)));
     }
 
     #[test]
@@ -2426,7 +2749,7 @@ mod tests {
     fn the_power_line_stands_its_seconds_over_the_song_and_the_session() {
         let now = Instant::now();
         let mut m = Model::new();
-        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }));
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }), now);
         m.mouse_left(now);
         m.tick(now + HIDE_AFTER);
         let t = now + HIDE_AFTER;

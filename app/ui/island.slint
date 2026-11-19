@@ -46,7 +46,25 @@ component Orb inherits Rectangle {
     // Windows' "Animationseffekte" off: the ring stands still, its colour still
     // says the state (board "Nimbus · Bewegung, verfeinert", 8).
     in property <bool> still;
-    property <length> core: self.width * 0.56;
+    // The figure reacts to the work day (the owner, 2026-11-19: it was
+    // overlooked, and did nothing outside agent coding). At rest its ring
+    // takes `rest-color`: white, or a call's orange (microphone) or green
+    // (camera). Each new `glances` count plays one
+    // glance at a notification without a card: a swell and a Signalblau
+    // flash, while `glance-run` follows it up by one. `asleep` while the
+    // owner is away: half as bright, a little smaller, standing still.
+    in property <color> rest-color: #f5f6f8;
+    in property <int> glances;
+    in property <float> glance-run;
+    in property <bool> asleep;
+    property <float> glance: sin(max(0, 1 - (root.glances - root.glance-run)) * 180deg);
+    property <float> sleep: root.asleep ? 1 : 0;
+    animate sleep { duration: root.still ? 0ms : 600ms; easing: ease-in-out; }
+    // Asleep, half as bright (the island multiplies its own opacity by it)
+    // and 15 % smaller: the core and every ring take `shrink`.
+    out property <float> awake: 1 - 0.5 * root.sleep;
+    property <float> shrink: 1 - 0.15 * root.sleep;
+    property <length> core: self.width * 0.56 * root.shrink;
 
     // How much of each ring shows (the design pass of 2026-11-04): the working
     // arc fades in and out in 200 ms, the other rings cross-fade in 250 ms.
@@ -64,10 +82,11 @@ component Orb inherits Rectangle {
     property <color> ring-color: #3b9eff.mix(#f5a524, root.arc-on / max(root.arc-on + root.amber-on, 0.001))
         .mix(#ff5a52, (root.arc-on + root.amber-on) / max(root.arc-on + root.amber-on + root.red-on, 0.001))
         .mix(#2fbf71, (root.arc-on + root.amber-on + root.red-on) / max(root.on-sum - root.white-on, 0.001))
-        .mix(#f5f6f8, (root.on-sum - root.white-on) / root.on-sum);
+        .mix(root.rest-color, (root.on-sum - root.white-on) / root.on-sum)
+        .mix(#3b9eff, 1 - root.glance);
     // The tick: 1.0 → 1.04 → 1.0 while `tick-run` catches up with `ticks`, a
-    // short impulse (the refined board, 4).
-    property <float> swell: 1 + 0.04 * sin(max(0, 1 - (root.ticks - root.tick-run)) * 180deg);
+    // short impulse (the refined board, 4); a glance swells it by 6 %.
+    property <float> swell: (1 + 0.04 * sin(max(0, 1 - (root.ticks - root.tick-run)) * 180deg) + 0.06 * root.glance) * root.shrink;
 
     // The white core, the same in every state. It keeps still at rest too: a
     // calm orb costs no frames (the owner, 2026-11-04). Its light sits at the
@@ -306,7 +325,7 @@ component MiddleLine inherits Rectangle {
         alignment: center;
         spacing: 6px;
         if root.layer.kind == MiddleKind.dnd : Moon {
-            y: (32px - 16px) / 2;
+            y: (root.height - 16px) / 2;
             width: 16px;
             height: 16px;
             ink: #f5f6f8;
@@ -314,7 +333,7 @@ component MiddleLine inherits Rectangle {
         // The power line's battery: an outline with its tip, filled as far
         // as it is charged, in the line's colour.
         if root.layer.kind == MiddleKind.power : Rectangle {
-            y: (32px - 10px) / 2;
+            y: (root.height - 10px) / 2;
             width: 22px;
             height: 10px;
             Rectangle {
@@ -367,10 +386,10 @@ component MiddleLine inherits Rectangle {
                 }
                 if cell.digit : Rectangle {
                     width: zero.preferred-width;
-                    // The window, 20 px tall in the 32 px island; its top and
-                    // bottom quarter fade into the island's black.
+                    // The window, 20 px tall in the folded island, centred;
+                    // its top and bottom quarter fade into the island's black.
                     Rectangle {
-                        y: 6px;
+                        y: (root.height - 20px) / 2;
                         height: 20px;
                         clip: true;
                         Text {
@@ -490,6 +509,17 @@ component MediaButton inherits Pressable {
     }
 }
 
+// One of the four bars of the music at the folded island's right end, `h`
+// tall, centred in the folded island's 36 px.
+component MusicBar inherits Rectangle {
+    in property <length> h;
+    y: (36px - self.h) / 2;
+    width: 3px;
+    height: self.h;
+    border-radius: 1.5px;
+    background: #f5f6f8;
+}
+
 export component Island inherits Window {
     default-font-family: "Inter";
     no-frame: true;
@@ -563,6 +593,24 @@ export component Island inherits Window {
     in property <bool> notice-file;
     callback notice-open();
     callback notice-discard();
+
+    // The figure's reactions (main.rs, the Orb's properties of the same
+    // names): the ring's colour at rest (a call's), the glances at
+    // notifications without a card, and asleep while the owner is away.
+    in property <color> rest-color: #f5f6f8;
+    in property <int> glances;
+    in-out property <float> glance-run;
+    animate glance-run { duration: 600ms; easing: ease-out; }
+    in property <bool> asleep;
+    // While Spotify plays, the folded island is wider and shows four bars at
+    // its right end that follow the music (the owner, 2026-11-19, in place of
+    // the blob of PR #43), centred as far from that end as the orb's middle is
+    // from the left one (the Dynamic Island's compact trailing view).
+    in property <bool> music-wide;
+    in property <length> bar-0: 4px;
+    in property <length> bar-1: 4px;
+    in property <length> bar-2: 4px;
+    in property <length> bar-3: 4px;
 
     // Spotify: a song is loaded (the bar).
     in property <bool> music;
@@ -655,21 +703,23 @@ export component Island inherits Window {
     // and the orb head for these, and main.rs moves them there frame by frame
     // (motion::Shape): what grows follows Coucou's spring, what shrinks its
     // 340 ms curve, and the orb springs either way. Slint has no springs.
-    out property <length> island-w-to: root.open ? 640px : 288px;
-    out property <length> island-h-to: root.open ? root.open-h : 32px;
-    out property <length> island-r-to: root.open ? 22px : 14px;
-    // Folded 26 px (22 before 2026-11-07, too small to make out), centred at
-    // (32, 16). Open, centred on the card, also on a taller question card; on
-    // the short "Alles ruhig" card a size smaller, same centre.
-    out property <length> orb-x-to: !root.open ? 19px : root.calm ? 43px : 34px;
+    // Folded 36 px tall (32 until 2026-11-19), 48 px wider while music plays.
+    out property <length> island-w-to: root.open ? 640px : root.music-wide ? 336px : 288px;
+    out property <length> island-h-to: root.open ? root.open-h : 36px;
+    out property <length> island-r-to: root.open ? 22px : 16px;
+    // Folded 30 px (22 before 2026-11-07, 26 until 2026-11-19: "zu klein, man
+    // übersieht ihn"), centred at (32, 18). Open, centred on the card, also
+    // on a taller question card; on the short "Alles ruhig" card a size
+    // smaller, same centre.
+    out property <length> orb-x-to: !root.open ? 17px : root.calm ? 43px : 34px;
     out property <length> orb-y-to: !root.open ? 3px : root.calm ? 51px : 66px + root.ask-extra / 2;
-    out property <length> orb-w-to: !root.open ? 26px : root.calm ? 40px : 58px;
+    out property <length> orb-w-to: !root.open ? 30px : root.calm ? 40px : 58px;
     in-out property <length> island-w: 288px;
-    in-out property <length> island-h: 32px;
-    in-out property <length> island-r: 14px;
-    in-out property <length> orb-x: 19px;
+    in-out property <length> island-h: 36px;
+    in-out property <length> island-r: 16px;
+    in-out property <length> orb-x: 17px;
     in-out property <length> orb-y: 3px;
-    in-out property <length> orb-w: 26px;
+    in-out property <length> orb-w: 30px;
     callback shape-moved();
     changed island-w-to => { root.shape-moved(); }
     changed island-h-to => { root.shape-moved(); }
@@ -739,8 +789,9 @@ export component Island inherits Window {
         Rectangle {
             x: 54px;
             y: 0;
-            width: parent.width - 108px;
-            height: 32px;
+            // The dots stand left of the music's bars, in the line's place.
+            width: parent.width - 108px - (root.capturing && root.music-wide ? 26px : 0px);
+            height: 36px;
             clip: true;
             opacity: root.open ? 0 : 1;
             // As Coucou's clock and song title: opening, it fades out in
@@ -781,8 +832,8 @@ export component Island inherits Window {
         // edge as the orb's middle is on the left. The microphone's keeps its
         // place there when the camera comes in beside it.
         if root.capturing : Rectangle {
-            x: parent.width - 32px - 4px - 12px;
-            y: (32px - 8px) / 2;
+            x: parent.width - 32px - 4px - 12px - (root.music-wide ? 26px : 0px);
+            y: (36px - 8px) / 2;
             width: 20px;
             height: 8px;
             if root.cam : Rectangle {
@@ -805,6 +856,28 @@ export component Island inherits Window {
                 delay: root.open || root.reduce-motion ? 0ms : 250ms;
                 easing: ease-out;
             }
+        }
+
+        // Folded while Spotify plays: four bars at the right end, their
+        // middle as far from it as the orb's is from the left end. They come
+        // and go at once with the music; opening and folding, they fade with
+        // the folded line.
+        if root.music-wide : Rectangle {
+            x: parent.width - 32px - 9px;
+            y: 0;
+            width: 18px;
+            height: 36px;
+            property <float> on: root.open ? 0 : 1;
+            animate on {
+                duration: root.open ? 225ms : 325ms;
+                delay: root.open || root.reduce-motion ? 0ms : 250ms;
+                easing: ease-out;
+            }
+            opacity: self.on;
+            MusicBar { x: 0; h: root.bar-0; }
+            MusicBar { x: 5px; h: root.bar-1; }
+            MusicBar { x: 10px; h: root.bar-2; }
+            MusicBar { x: 15px; h: root.bar-3; }
         }
 
         // Open, while Spotify has a song: a bar under the card (board
@@ -1539,10 +1612,14 @@ export component Island inherits Window {
             state: root.state;
             ticks: root.orb-ticks;
             tick-run: root.orb-tick-run;
+            rest-color: root.rest-color;
+            glances: root.glances;
+            glance-run: root.glance-run;
+            asleep: root.asleep;
             visible: !root.picturing;
             // Do not disturb: pale while on; open, its card shows the moon
             // instead. A notification's card has the app's logo in its place.
-            opacity: root.orb-hidden ? 0 : root.dnd ? 0.45 : 1;
+            opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
             animate opacity { duration: 220ms; }
         }
     }

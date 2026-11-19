@@ -26,6 +26,13 @@ const IN_SPRING: f32 = 400.0;
 const IN_BOUNCE: f32 = 0.1;
 /// The session's line, a step on: a crossfade, in ms.
 const FADE: f32 = 120.0;
+// The clock and the song fade out and in where they stand, one after the
+// other, in ms: the old one out in 150, then the new one in, in 200 (the
+// owner, 2026-11-19: not "seitlich reinknallen", and no growing or
+// narrowing either, "einfach ein einfaches aus und einblenden"; overlapping,
+// the two texts ran into each other).
+const SWAP_OUT: f32 = 150.0;
+const SWAP_IN: f32 = 200.0;
 // The roll (clock.ts): a digit turns over in 560 ms, each one to its left
 // 110 ms later (the carry), springing 12% of its window past its place at 72%
 // of its turn.
@@ -59,6 +66,9 @@ pub enum Change {
     /// The old content slides off and the new one comes in, right to left;
     /// mirrored for a song skipped back.
     Slide { back: bool },
+    /// The clock and the song: the old one fades out where it stands, then
+    /// the new one fades in.
+    Swap,
     /// The session's line, a step on.
     Fade,
     /// The clock's digits that changed, by their place, rightmost first.
@@ -78,6 +88,7 @@ pub fn change(from: &Content, to: &Content, back: bool) -> Option<Change> {
         (Content::Clock(a), Content::Clock(b)) => turn_order(a, b).map(Change::Roll).unwrap_or(Change::Cut),
         (Content::Session(..), Content::Session(..)) => Change::Fade,
         (Content::Song(_), Content::Song(_)) => Change::Slide { back },
+        (Content::Clock(_), Content::Song(_)) | (Content::Song(_), Content::Clock(_)) => Change::Swap,
         (Content::Dnd(_), Content::Dnd(_)) | (Content::Power(_), Content::Power(_)) => Change::Cut,
         _ => Change::Slide { back: false },
     })
@@ -123,6 +134,16 @@ fn slide_in(ms: f32) -> (f32, f32) {
     }
     let p = crate::motion::spring(t, IN_SPRING, IN_BOUNCE);
     (IN_DX * (1.0 - p), p.min(1.0))
+}
+
+/// The leaving content's opacity `ms` into the swap.
+fn swap_out(ms: f32) -> f32 {
+    1.0 - bezier([0.4, 0.0, 1.0, 1.0], (ms / SWAP_OUT).clamp(0.0, 1.0))
+}
+
+/// The coming content's opacity `ms` into the swap: once the old one is gone.
+fn swap_in(ms: f32) -> f32 {
+    bezier([0.0, 0.0, 0.2, 1.0], ((ms - SWAP_OUT) / SWAP_IN).clamp(0.0, 1.0))
 }
 
 /// The coming line's opacity `ms` into the crossfade.
@@ -246,6 +267,7 @@ impl Songs {
 /// What moves, since when.
 enum Moving {
     Slide { start: Instant, back: bool },
+    Swap(Instant),
     Fade(Instant),
     /// The clock's digits turning over from the time before.
     Roll { start: Instant, from: String, order: Vec<usize> },
@@ -338,7 +360,14 @@ impl Middle {
         // leaves or before the new one starts. After that another song or
         // kind makes it leave in its turn: there is room for one leaving.
         if let Some(Moving::Slide { start, .. }) = self.moving
-            && (!matches!(change, Change::Slide { .. }) || ms(start, now) < OUT.max(IN_DELAY))
+            && (!matches!(change, Change::Slide { .. } | Change::Swap) || ms(start, now) < OUT.max(IN_DELAY))
+        {
+            self.now = content;
+            return;
+        }
+        // So too while the clock or the song fades in.
+        if let Some(Moving::Swap(start)) = self.moving
+            && (!matches!(change, Change::Slide { .. } | Change::Swap) || ms(start, now) < SWAP_OUT)
         {
             self.now = content;
             return;
@@ -353,6 +382,10 @@ impl Middle {
             Change::Slide { back } => {
                 self.leaving = Some(Leaving { content: from, dx, opacity });
                 self.moving = Some(Moving::Slide { start: now, back });
+            }
+            Change::Swap => {
+                self.leaving = Some(Leaving { content: from, dx, opacity });
+                self.moving = Some(Moving::Swap(now));
             }
             Change::Fade => {
                 self.leaving = Some(Leaving { content: from, dx, opacity });
@@ -375,6 +408,7 @@ impl Middle {
                 let (dx, opacity) = slide_in(ms(*start, now));
                 (mirror(dx, *back), opacity)
             }
+            Some(Moving::Swap(start)) => (0.0, swap_in(ms(*start, now))),
             Some(Moving::Fade(start)) => (0.0, fade(ms(*start, now))),
             _ => (0.0, 1.0),
         }
@@ -385,6 +419,7 @@ impl Middle {
         let ended = match &self.moving {
             None => true,
             Some(Moving::Slide { start, .. }) => ms(*start, now) >= IN_DELAY + IN,
+            Some(Moving::Swap(start)) => ms(*start, now) >= SWAP_OUT + SWAP_IN,
             Some(Moving::Fade(start)) => ms(*start, now) >= FADE,
             Some(Moving::Roll { start, order, .. }) => ms(*start, now) >= roll_length(order.len()),
         };
@@ -412,6 +447,12 @@ impl Middle {
                 if let Some(l) = self.leaving.as_ref().filter(|_| t < OUT) {
                     let (out, faded) = slide_out(t);
                     gone = Some(leaving(l, l.dx + mirror(out, *back), l.opacity * faded));
+                }
+            }
+            Some(Moving::Swap(start)) => {
+                let t = ms(*start, now);
+                if let Some(l) = self.leaving.as_ref().filter(|_| t < SWAP_OUT) {
+                    gone = Some(leaving(l, l.dx, l.opacity * swap_out(t)));
                 }
             }
             Some(Moving::Fade(start)) => {
@@ -587,6 +628,29 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_and_the_song_fade_out_and_in_where_they_stand() {
+        let song = || Content::Song("A · X".into());
+        assert_eq!(change(&clock("09:05"), &song(), false), Some(Change::Swap));
+        assert_eq!(change(&song(), &clock("09:05"), false), Some(Change::Swap));
+        assert_eq!(change(&clock("09:05"), &session("Edit · a.rs"), false), Some(Change::Slide { back: false }), "other kinds still slide");
+        let start = Instant::now();
+        let mut m = folded(clock("09:05"), start);
+        m.show(song(), true, start);
+        let frame = m.frame(after(start, 75));
+        assert!(frame.moving && !frame.sliding, "nothing passes the ends");
+        let gone = frame.leaving.unwrap();
+        assert_eq!(gone.content, clock("09:05"));
+        assert!(gone.opacity > 0.0 && gone.opacity < 1.0 && gone.dx == 0.0, "the clock fades out where it stands");
+        assert_eq!((frame.now.opacity, frame.now.dx), (0.0, 0.0), "the song waits until the clock is gone");
+        assert!(m.frame(after(start, 150)).leaving.is_none(), "one after the other: they never overlap");
+        let frame = m.frame(after(start, 250));
+        assert!(frame.now.opacity > 0.0 && frame.now.opacity < 1.0 && frame.now.dx == 0.0, "the song fades in where it stands");
+        let frame = m.frame(after(start, 350));
+        assert!(!frame.moving);
+        assert_eq!((frame.now.opacity, frame.now.dx), (1.0, 0.0));
+    }
+
+    #[test]
     fn a_song_skipped_back_slides_the_other_way() {
         let start = Instant::now();
         let mut m = folded(Content::Song("B · Y".into()), start);
@@ -627,9 +691,9 @@ mod tests {
         let mut m = folded(Content::Song("A · X".into()), start);
         m.show(clock("09:05"), true, start);
         // A minute turns while the clock comes in: it shows the new time, no roll.
-        m.show(clock("09:06"), true, after(start, 500));
-        let frame = m.frame(after(start, 500));
-        assert!(frame.sliding && frame.now.cells.iter().all(|c| c.old.is_empty()));
+        m.show(clock("09:06"), true, after(start, 300));
+        let frame = m.frame(after(start, 300));
+        assert!(frame.moving && frame.now.cells.iter().all(|c| c.old.is_empty()));
         assert_eq!(frame.now.content, clock("09:06"));
         // Another kind before the clock shows: the song goes on leaving.
         let mut m = folded(Content::Song("A · X".into()), start);
@@ -643,17 +707,18 @@ mod tests {
 
     #[test]
     fn what_still_leaves_goes_on_leaving() {
-        // Song A gives way to the clock and, 150 ms later while A still fades
-        // out, the clock to song B: B comes in in the clock's place, A stays.
+        // Line A gives way to the clock and, 150 ms later while A still fades
+        // out, the clock to the power line: it comes in in the clock's place,
+        // A stays.
         let start = Instant::now();
-        let mut m = folded(Content::Song("A · X".into()), start);
+        let mut m = folded(session("Edit · a.rs"), start);
         m.show(clock("09:05"), true, start);
-        m.show(Content::Song("B · Y".into()), true, after(start, 150));
+        m.show(Content::Power(Power::Charging(78)), true, after(start, 150));
         let frame = m.frame(after(start, 150));
         let gone = frame.leaving.unwrap();
-        assert_eq!(gone.content, Content::Song("A · X".into()));
+        assert_eq!(gone.content, session("Edit · a.rs"));
         assert!(gone.opacity > 0.25);
-        assert_eq!(frame.now.content, Content::Song("B · Y".into()));
+        assert_eq!(frame.now.content, Content::Power(Power::Charging(78)));
         assert!(m.frame(after(start, 200)).leaving.is_none());
     }
 
@@ -707,7 +772,7 @@ mod tests {
         m.show(Content::Song("A · X".into()), true, after(start, 1000));
         m.show(clock("09:06"), true, after(start, 60_000));
         let frame = m.frame(after(start, 60_100));
-        assert!(frame.sliding);
+        assert!(frame.moving);
         assert!(frame.now.cells.iter().all(|c| c.old.is_empty() && c.turn == 0.0));
     }
 
