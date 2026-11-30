@@ -1265,24 +1265,7 @@ export component Island inherits Window {
                 animate kept { duration: root.fade; easing: ease-in-out; }
                 opacity: min(self.kept, root.content-shown) * root.card-in;
 
-                if root.ov-who == "" : VerticalLayout {
-                    x: 100px;
-                    width: parent.width - 118px;
-                    alignment: center;
-                    spacing: 4px;
-                    Text {
-                        text: "Alles ruhig";
-                        color: #f5f6f8;
-                        font-size: 15px;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: "Keine Sitzung läuft.";
-                        color: #858a93;
-                        font-size: 12px;
-                    }
-                }
-
+                // No session: the card stays empty, only the orb beside it.
                 if root.ov-who != "" : Rectangle {
                     x: 100px;
                     y: 18px;
