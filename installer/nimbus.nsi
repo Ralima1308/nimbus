@@ -74,8 +74,9 @@ Page custom OptionsPage OptionsLeave
   Delete "${DIR}\nimbus.exe"
   Delete "${DIR}\nimbus-hook.exe"
   Delete "${DIR}\Inter-LICENSE.txt"
-  Delete "${DIR}\Assets\logo.png"
+  Delete "${DIR}\Assets\logo*.png"
   RMDir "${DIR}\Assets"
+  Delete "${DIR}\resources.pri"
   Delete "${DIR}\uninstall.exe"
   RMDir "${DIR}"
 !macroend
@@ -132,10 +133,13 @@ Section
   File "${RELEASE}\nimbus-hook.exe"
   ; Inter is built into nimbus.exe; its licence (SIL OFL 1.1) goes along.
   File "..\app\ui\fonts\Inter-LICENSE.txt"
-  ; The sparse package names this logo; Windows reads it from the install folder.
+  ; The sparse package names this logo; Windows reads it from the install
+  ; folder, with its forms without the accent plate for the taskbar, which
+  ; resources.pri lists (scripts\make-icon.ps1).
   SetOutPath "$INSTDIR\Assets"
-  File "..\app\identity\package\Assets\logo.png"
+  File "..\app\identity\external\Assets\*.png"
   SetOutPath "$INSTDIR"
+  File "..\app\identity\external\resources.pri"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Nimbus.lnk" "$INSTDIR\nimbus.exe"
   ${If} $WantShortcut == 1

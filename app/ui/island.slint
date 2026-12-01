@@ -268,7 +268,8 @@ component Pill inherits Pressable {
     }
 }
 
-// A crescent moon: do not disturb. Filled, or as an outline for a button at rest.
+// A crescent moon: do not disturb. Filled everywhere, as iOS's Focus moon
+// (the HIG: one fill and weight for every icon); `outline` stays for no one.
 component Moon inherits Path {
     in property <color> ink;
     in property <bool> outline;
@@ -279,6 +280,33 @@ component Moon inherits Path {
     stroke-width: root.outline ? 1.8px : 0;
     stroke-line-join: round;
     commands: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z";
+}
+
+// A gear: the settings, filled as the moon and the note (iOS's
+// gearshape.fill in spirit). Its hole is drawn in the colour behind it: an
+// even-odd cut-out did not show at this size.
+component Gear inherits Rectangle {
+    in property <color> ink;
+    in property <brush> hole;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.ink;
+        stroke: root.ink;
+        stroke-width: 0.6px;
+        stroke-line-join: round;
+        commands: "M19.32 9.97 L21.47 10.45 L21.47 13.55 L19.32 14.03 L18.61 15.75 L19.79 17.60 L17.60 19.79 L15.75 18.61 L14.03 19.32 L13.55 21.47 L10.45 21.47 L9.97 19.32 L8.25 18.61 L6.40 19.79 L4.21 17.60 L5.39 15.75 L4.68 14.03 L2.53 13.55 L2.53 10.45 L4.68 9.97 L5.39 8.25 L4.21 6.40 L6.40 4.21 L8.25 5.39 L9.97 4.68 L10.45 2.53 L13.55 2.53 L14.03 4.68 L15.75 5.39 L17.60 4.21 L19.79 6.40 L18.61 8.25 Z";
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.hole;
+        commands: "M15.2 12 A3.2 3.2 0 1 0 8.8 12 A3.2 3.2 0 1 0 15.2 12 Z";
+    }
 }
 
 // What stands in the middle of the folded island (middle.rs).
@@ -448,13 +476,16 @@ component HeaderButton inherits Pressable {
     }
 }
 
-// A button of Spotify's bar: 0 back, 1 play, 2 pause, 3 forward. Play and
-// pause sit on a white disc, the others are bare.
+// A button of Spotify's bar: 0 back, 1 play, 2 pause, 3 forward, drawn as
+// iOS draws its player's (the owner, 2026-12-01, Apple's HIG "Icons"): bare
+// white glyphs, filled, their corners rounded by a stroke of their own
+// colour, back and forward two triangles; a soft disc only under the
+// pointer and while pressed. Play stands 1 px right of the middle, where it
+// looks centred.
 component MediaButton inherits Pressable {
     in property <int> kind;
     callback clicked;
-    property <bool> disc: root.kind == 1 || root.kind == 2;
-    property <color> ink: root.disc ? #0b0c0e : touch.has-hover || root.down ? #f5f6f8 : #c9ccd2;
+    property <color> ink: #f5f6f8;
     // Back and forward: after a click the arrow nudges 3 px its way and back
     // (`kicks` counts the clicks, `kick-run` follows it up by one).
     property <int> kicks;
@@ -462,57 +493,154 @@ component MediaButton inherits Pressable {
     animate kick-run { duration: 280ms; easing: ease-out; }
     property <length> nudge: (root.kind == 0 ? -3px : 3px) * sin(max(0, 1 - (root.kicks - root.kick-run)) * 180deg);
 
-    width: root.disc ? 30px : 28px;
+    width: 30px;
     height: self.width;
     border-radius: self.width / 2;
     down: touch.pressed;
     press-scale: 0.86;
-    background: root.disc ? (root.down ? #dcdfe3 : touch.has-hover ? #ffffff : #f5f6f8)
-        : root.down ? #ffffff26 : touch.has-hover ? #ffffff14 : transparent;
+    background: root.down ? #ffffff26 : touch.has-hover ? #ffffff14 : transparent;
     animate background { duration: 120ms; }
 
-    if root.kind == 0 || root.kind == 3 : Path {
-        width: 14px;
-        height: 14px;
-        x: (parent.width - self.width) / 2 + root.nudge;
+    Path {
+        width: 18px;
+        height: 18px;
+        x: (parent.width - self.width) / 2 + (root.kind == 1 ? 1px : root.kind == 0 || root.kind == 3 ? root.nudge : 0);
         y: (parent.height - self.height) / 2;
         viewbox-width: 24;
         viewbox-height: 24;
         fill: root.ink;
         stroke: root.ink;
-        stroke-width: 1.5px;
+        stroke-width: 1.6px;
         stroke-line-join: round;
-        // Back: a bar on the left, the triangle pointing to it; forward mirrored.
-        commands: root.kind == 0 ? "M6 5v14 M19 5 9 12l10 7V5z" : "M18 5v14 M5 5l10 7-10 7V5z";
-    }
-    if root.kind == 1 : Path {
-        width: 12px;
-        height: 12px;
-        x: (parent.width - self.width) / 2 + 1px;
-        y: (parent.height - self.height) / 2;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.ink;
-        commands: "M6 4l14 8-14 8z";
-    }
-    if root.kind == 2 : Path {
-        width: 12px;
-        height: 12px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.ink;
-        commands: "M7 4h3.5v16H7z M13.5 4H17v16h-3.5z";
+        commands: root.kind == 0 ? "M12 6.5 L2.5 12 L12 17.5 Z M21.5 6.5 L12 12 L21.5 17.5 Z"
+            : root.kind == 3 ? "M2.5 6.5 L12 12 L2.5 17.5 Z M12 6.5 L21.5 12 L12 17.5 Z"
+            : root.kind == 1 ? "M6.5 4.8 L19.5 12 L6.5 19.2 Z"
+            : "M6.3 4.6 H9.9 V19.4 H6.3 Z M14.1 4.6 H17.7 V19.4 H14.1 Z";
     }
 
     touch := TouchArea {
         clicked => {
-            if !root.disc && !Motion.still {
+            if (root.kind == 0 || root.kind == 3) && !Motion.still {
                 root.kicks += 1;
                 root.kick-run = root.kicks;
             }
             root.clicked();
+        }
+    }
+}
+
+// A time of the progress row, "1:23" or "-2:10": each digit in a cell as
+// wide as Inter's 0, so the digits stand still as they count (the owner,
+// 2026-12-01: Inter's 1 is narrower than its 8, and the times jumped).
+// `end` keeps it to the right of its place, else to the left.
+component SongTime inherits Rectangle {
+    in property <float> seconds;
+    in property <bool> minus;
+    in property <bool> end;
+    property <int> whole: max(0, floor(root.seconds));
+    property <int> minutes: floor(root.whole / 60);
+    property <int> rest: mod(root.whole, 60);
+    zero := Text {
+        visible: false;
+        text: "0";
+        font-size: 12px;
+    }
+    HorizontalLayout {
+        alignment: root.end ? LayoutAlignment.end : LayoutAlignment.start;
+        if root.minus : Text {
+            vertical-alignment: center;
+            text: "-";
+            color: #9398a1;
+            font-size: 12px;
+        }
+        if root.minutes >= 10 : Text {
+            width: zero.preferred-width;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: floor(root.minutes / 10);
+            color: #9398a1;
+            font-size: 12px;
+        }
+        Text {
+            width: zero.preferred-width;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: mod(root.minutes, 10);
+            color: #9398a1;
+            font-size: 12px;
+        }
+        Text {
+            vertical-alignment: center;
+            text: ":";
+            color: #9398a1;
+            font-size: 12px;
+        }
+        Text {
+            width: zero.preferred-width;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: floor(root.rest / 10);
+            color: #9398a1;
+            font-size: 12px;
+        }
+        Text {
+            width: zero.preferred-width;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: mod(root.rest, 10);
+            color: #9398a1;
+            font-size: 12px;
+        }
+    }
+}
+
+// How far the song is, iOS's player's scrubber: a thin rounded track, filled
+// as far as the song has played. Pressed it grows thicker and follows the
+// pointer at once; let go, the song jumps there (`seek`, in seconds) and the
+// bar stays where it was let go: main.rs shows the jump until Spotify has
+// come round (the owner, 2026-12-01: "Nie auf den Server warten").
+component SongProgress inherits Rectangle {
+    in property <float> position;
+    in property <float> length;
+    in property <bool> seekable;
+    in property <length> thin: 4px;
+    in property <length> thick: 8px;
+    callback seek(float);
+    property <float> drag;
+    property <bool> held: touch.pressed && touch.enabled;
+    out property <float> shown: root.length <= 0 ? 0
+        : root.held ? root.drag : clamp(root.position / root.length, 0, 1);
+    property <length> bar-h: root.held ? root.thick : root.thin;
+    animate bar-h { duration: 160ms; easing: ease-out; }
+
+    Rectangle {
+        y: (parent.height - root.bar-h) / 2;
+        height: root.bar-h;
+        border-radius: self.height / 2;
+        background: #ffffff24;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            height: parent.height;
+            background: root.held ? #f5f6f8 : #c9ccd2;
+            animate background { duration: 120ms; }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.seekable && root.length > 0;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.drag = clamp(self.mouse-x / root.width, 0, 1);
+            }
+            if event.kind == PointerEventKind.up {
+                root.seek(root.drag * root.length);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag = clamp(self.mouse-x / root.width, 0, 1);
+            }
         }
     }
 }
@@ -659,6 +787,12 @@ export component Island inherits Window {
     callback previous();
     callback play-pause();
     callback next();
+    // Where the song is and how long it is, in seconds (0 long: unknown, no
+    // bar); a jump asked for, in seconds.
+    in property <float> song-pos;
+    in property <float> song-len;
+    in property <bool> song-seekable;
+    callback seek(float);
 
     // Do not disturb: on, the minutes left ("24 min", empty without an end),
     // and whether the open island shows its card: the picker, or how long
@@ -681,6 +815,7 @@ export component Island inherits Window {
     in property <int> note-focus-asked;
     in property <bool> note-readonly;
     callback note-toggle();
+    callback settings-open();
     callback note-edited();
 
     // The motion of the design pass of 2026-11-04, as motion.rs decides it.
@@ -706,6 +841,9 @@ export component Island inherits Window {
     in property <image> ghost;
     in property <length> ghost-y;
     in property <length> ghost-h;
+    // As wide as the card stood, also when the place has changed width since
+    // (Spotify's panel coming or going): stretched, it looked crooked.
+    in property <length> ghost-w;
     in property <int> ghosts;
     in-out property <float> ghost-run;
     in property <length> ghost-rise;
@@ -743,7 +881,36 @@ export component Island inherits Window {
     // A song beside something to show: the card place keeps about 70 % at
     // the left, Spotify stands in a panel at the right, as tall as the card
     // (the owner, 2026-12-01: horizontal instead of a bar underneath).
-    property <bool> side-music: root.music && !root.only-music;
+    // The note and do not disturb's card take the whole place: Spotify steps
+    // aside while one is open (the owner, 2026-12-01: its panel only showed
+    // cut while the island grew).
+    property <bool> music-open: root.music && !root.note-open
+        && !(root.dnd-shown && root.card == CardKind.none);
+    property <bool> side-music: root.music-open && !root.only-music;
+    // Spotify's bar and panel never just appear or go (the owner, 2026-12-01:
+    // "immer mit Animationen arbeiten"): each fades and slides 12 px in its
+    // direction, the bar from below, the panel from the right, so moving
+    // from one to the other crosses over. Without motion effects they only
+    // fade.
+    property <bool> bar-music: root.music-open && !root.side-music;
+    // Followed only while the island is open: closed by a shortcut, the
+    // note or do not disturb goes as the island folds, and the bar coming
+    // back showed for a moment in the folding island (the owner,
+    // 2026-12-01). Opening takes them up as they are.
+    property <float> bar-in: 0;
+    animate bar-in { duration: 240ms; easing: ease-in-out; }
+    property <float> side-in: 0;
+    animate side-in { duration: 240ms; easing: ease-in-out; }
+    function follow-music() {
+        if root.open {
+            root.bar-in = root.bar-music ? 1 : 0;
+            root.side-in = root.side-music ? 1 : 0;
+        }
+    }
+    changed bar-music => { root.follow-music(); }
+    changed side-music => { root.follow-music(); }
+    changed open => { root.follow-music(); }
+    property <length> music-slide: root.reduce-motion ? 0 : 12px;
     property <length> side-w: 180px;
     // 12 px between the two, as from the island's sides (the owner,
     // 2026-12-01: every box the same gap and radius).
@@ -751,13 +918,20 @@ export component Island inherits Window {
     // takes its width from these, inside 12 px from the island's sides.
     property <length> open-w: 640px;
     property <length> inner-w: root.open-w - 24px;
-    property <length> place-w: root.side-music ? root.inner-w - root.side-w - 12px : root.inner-w;
+    // The card place narrows as Spotify's panel comes in and widens as it
+    // goes, with it (`side-in`), so the card and the panel move as one, and
+    // a folding island keeps the place as it stood (the owner, 2026-12-01:
+    // closing the note beside a session left it cut, an empty box at the
+    // right). Rows of choices wrap at the width the place is heading for,
+    // so they rewrap once, not as it moves.
+    property <length> place-w-to: root.side-music ? root.inner-w - root.side-w - 12px : root.inner-w;
+    property <length> place-w: root.inner-w - (root.side-w + 12px) * root.side-in;
     // Windows' "Animationseffekte" off (main.rs reads it): nothing moves, the
     // open content only fades (the refined board, 8).
     in property <bool> reduce-motion;
     // The open island's height, also for the pointer poll in main.rs.
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    out property <length> open-h: 160px + root.ask-extra + (root.music && !root.side-music ? 52px : 0) - root.calm-cut;
+    out property <length> open-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
 
     // Opening and folding as Coucou's island: the island's size and corners
     // and the orb head for these, and main.rs moves them there frame by frame
@@ -950,9 +1124,10 @@ export component Island inherits Window {
         // when a card grows or goes (the refined board, 5), and keeps 12 px
         // from the island's sides as the cards do, rounded, its content
         // standing still.
-        if root.music && !root.side-music : Rectangle {
+        if root.music : Rectangle {
+            visible: root.bar-in > 0;
             x: 12px;
-            y: root.island-h - 12px - 44px;
+            y: root.island-h - 12px - 44px + (1 - root.bar-in) * root.music-slide;
             width: min(root.inner-w, root.island-w - 24px);
             height: 44px;
             border-radius: 10px;
@@ -960,14 +1135,13 @@ export component Island inherits Window {
             background: #141518;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown);
+            opacity: min(self.kept, root.content-shown) * root.bar-in;
             Glow {
                 tint: root.music-glow;
                 cx: 22px;
                 cy: 22px;
                 reach: parent.width / 2;
             }
-
             HorizontalLayout {
                 x: 0;
                 width: root.inner-w;
@@ -990,8 +1164,17 @@ export component Island inherits Window {
                         image-fit: ImageFit.cover;
                     }
                 }
-                HorizontalLayout {
+                // The song, and under it how far it is: a 3 px bar as wide as
+                // the text between the cover and the buttons (iOS's mini
+                // player; the owner, 2026-12-01: a line along the bar's
+                // bottom edge, under everything, looked poor). Without a
+                // length the song stands alone in the middle.
+                Rectangle {
                     horizontal-stretch: 1;
+                    property <bool> has-bar: root.song-len > 0;
+                    HorizontalLayout {
+                    y: parent.has-bar ? 6px : 0;
+                    height: parent.has-bar ? 18px : 44px;
                     spacing: 6px;
                     Text {
                         vertical-alignment: center;
@@ -1010,9 +1193,23 @@ export component Island inherits Window {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
+                    }
+                    SongProgress {
+                        visible: parent.has-bar;
+                        x: 0;
+                        y: 25px;
+                        width: parent.width;
+                        height: 12px;
+                        thin: 3px;
+                        thick: 6px;
+                        position: root.song-pos;
+                        length: root.song-len;
+                        seekable: root.song-seekable;
+                        seek(seconds) => { root.seek(seconds); }
+                    }
                 }
                 MediaButton {
-                    y: 8px;
+                    y: 7px;
                     kind: 0;
                     clicked => { root.previous(); }
                 }
@@ -1022,7 +1219,7 @@ export component Island inherits Window {
                     clicked => { root.play-pause(); }
                 }
                 MediaButton {
-                    y: 8px;
+                    y: 7px;
                     kind: 3;
                     clicked => { root.next(); }
                 }
@@ -1032,8 +1229,11 @@ export component Island inherits Window {
         // Open with a song beside a card or a session: Spotify's panel at the
         // right of the card place, as tall as it, the cover and the song on
         // top, the three buttons together under them.
-        if root.side-music : Rectangle {
-            x: 12px + root.place-w + 12px;
+        // At the right of the island's inside, not of the card place, so it
+        // stays where it stood while it goes and the place widens.
+        if root.music : Rectangle {
+            visible: root.side-in > 0;
+            x: 12px + root.inner-w - root.side-w + (1 - root.side-in) * root.music-slide;
             y: 42px;
             width: root.side-w;
             height: max(0, root.island-h - 12px - 42px);
@@ -1042,15 +1242,16 @@ export component Island inherits Window {
             background: #141518;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown);
-            // The cover, the song and the buttons are one block, 84 px tall,
-            // centred in the panel: beside a taller card it stays together
-            // (the owner, 2026-12-01: stretched apart it looked odd).
-            property <length> top: (self.height - 84px) / 2;
+            opacity: min(self.kept, root.content-shown) * root.side-in;
+            // The cover, the song, the progress and the buttons are one
+            // block, 90 px tall, centred in the panel: beside a taller card
+            // it stays together (the owner, 2026-12-01: stretched apart it
+            // looked odd); 8 px in at the shortest, as from its side.
+            property <length> top: (self.height - 90px) / 2;
             Glow {
                 tint: root.music-glow;
-                cx: 29px;
-                cy: parent.top + 21px;
+                cx: 28px;
+                cy: parent.top + 20px;
                 reach: parent.width / 2;
             }
 
@@ -1059,8 +1260,8 @@ export component Island inherits Window {
             Rectangle {
                 x: 8px;
                 y: parent.top;
-                width: 42px;
-                height: 42px;
+                width: 40px;
+                height: 40px;
                 border-radius: 2px;
                 clip: true;
                 background: #26292f;
@@ -1072,9 +1273,9 @@ export component Island inherits Window {
                 }
             }
             Text {
-                x: 60px;
-                y: parent.top + 4px;
-                width: parent.width - 70px;
+                x: 58px;
+                y: parent.top + 3px;
+                width: parent.width - 68px;
                 text: root.song-title;
                 color: #f5f6f8;
                 font-size: 13px;
@@ -1082,23 +1283,52 @@ export component Island inherits Window {
                 overflow: elide;
             }
             Text {
-                x: 60px;
-                y: parent.top + 23px;
-                width: parent.width - 70px;
+                x: 58px;
+                y: parent.top + 21px;
+                width: parent.width - 68px;
                 text: root.song-artist;
                 color: #9398a1;
                 font-size: 12px;
                 overflow: elide;
             }
+            // The time gone, the bar, the time left (iOS's player), one row.
+            if root.song-len > 0 : SongTime {
+                x: 8px;
+                y: parent.top + 46px;
+                width: 36px;
+                height: 12px;
+                seconds: side-progress.shown * root.song-len;
+            }
+            side-progress := SongProgress {
+                visible: root.song-len > 0;
+                x: 50px;
+                y: parent.top + 46px;
+                width: parent.width - 100px;
+                height: 12px;
+                position: root.song-pos;
+                length: root.song-len;
+                seekable: root.song-seekable;
+                seek(seconds) => { root.seek(seconds); }
+            }
+            // Time left rounds up, as iOS's: it reaches -0:00 at the end.
+            if root.song-len > 0 : SongTime {
+                x: parent.width - 8px - 36px;
+                y: parent.top + 46px;
+                width: 36px;
+                height: 12px;
+                minus: true;
+                end: true;
+                seconds: ceil(root.song-len - side-progress.shown * root.song-len);
+            }
             HorizontalLayout {
                 x: 0;
-                y: parent.top + 54px;
+                y: parent.top + 60px;
                 width: parent.width;
                 height: 30px;
                 alignment: center;
                 spacing: 16px;
                 MediaButton {
-                    y: 1px;
+                    y: 0;
                     kind: 0;
                     clicked => { root.previous(); }
                 }
@@ -1107,7 +1337,7 @@ export component Island inherits Window {
                     clicked => { root.play-pause(); }
                 }
                 MediaButton {
-                    y: 1px;
+                    y: 0;
                     kind: 3;
                     clicked => { root.next(); }
                 }
@@ -1130,7 +1360,7 @@ export component Island inherits Window {
             y: 13px;
             // Clear of the buttons at the top right, and of what uses the
             // microphone or the camera.
-            width: parent.width - 112px - 92px - (root.capturing ? capture-words.preferred-width + root.dots-w + 24px : 0px);
+            width: parent.width - 112px - 124px - (root.capturing ? capture-words.preferred-width + root.dots-w + 24px : 0px);
             height: 15px;
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
@@ -1158,7 +1388,7 @@ export component Island inherits Window {
         // Open, at the top left of the buttons: what uses the microphone or
         // the camera, with its dot.
         if root.capturing && root.card == CardKind.none && !root.note-open : HorizontalLayout {
-            x: parent.width - 92px - self.width;
+            x: parent.width - 124px - self.width;
             y: 13px;
             width: min(capture-words.preferred-width + root.dots-w + 8px, 280px);
             height: 15px;
@@ -1199,11 +1429,12 @@ export component Island inherits Window {
             font-size: 12px;
         }
 
-        // Open, the buttons at the top right: the note and do not disturb (board
-        // "Nimbus · Notiz und Nicht stören"). White while its view is up, the
-        // moon also while do not disturb is on.
+        // Open, the buttons at the top right: the note, do not disturb (board
+        // "Nimbus · Notiz und Nicht stören") and the settings, outermost (the
+        // owner, 2026-12-01). White while its view is up, the moon also while
+        // do not disturb is on.
         if root.card == CardKind.none || root.note-open : HeaderButton {
-            x: parent.width - 18px - 26px - 6px - 26px;
+            x: parent.width - 18px - 26px - 6px - 26px - 6px - 26px;
             y: 9px;
             on: root.note-open;
             property <float> kept: root.open ? 1 : 0;
@@ -1217,16 +1448,28 @@ export component Island inherits Window {
                 height: 14px;
                 viewbox-width: 24;
                 viewbox-height: 24;
-                fill: transparent;
-                stroke: parent.on ? #0b0c0e : #c9ccd2;
-                stroke-width: 1.8px;
-                stroke-line-join: round;
+                // A page, filled as the moon beside it (iOS's note.text.fill
+                // in spirit); its three lines drawn over it below.
+                fill: parent.on ? #0b0c0e : #c9ccd2;
+                commands: "M7.5 3.5 H16.5 A2.5 2.5 0 0 1 19 6 V18 A2.5 2.5 0 0 1 16.5 20.5 H7.5 A2.5 2.5 0 0 1 5 18 V6 A2.5 2.5 0 0 1 7.5 3.5 Z";
+            }
+            // The lines in the button's own colour: at 14 px a cut-out
+            // (even-odd) read as a plain block.
+            Path {
+                x: (parent.width - 14px) / 2;
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: parent.background;
+                stroke-width: 1.5px;
                 stroke-line-cap: round;
-                commands: "M5 4h10l4 4v12H5z M15 4v4h4 M8 12h8 M8 16h5";
+                commands: "M8.8 8.6 H15.2 M8.8 12 H15.2 M8.8 15.4 H12.4";
             }
         }
         if root.card == CardKind.none || root.note-open : HeaderButton {
-            x: parent.width - 18px - 26px;
+            x: parent.width - 18px - 26px - 6px - 26px;
             y: 9px;
             on: !root.note-open && (root.dnd || root.dnd-shown);
             property <float> kept: root.open ? 1 : 0;
@@ -1248,7 +1491,22 @@ export component Island inherits Window {
                 width: 14px;
                 height: 14px;
                 ink: parent.on ? #0b0c0e : #c9ccd2;
-                outline: !parent.on;
+            }
+        }
+        if root.card == CardKind.none || root.note-open : HeaderButton {
+            x: parent.width - 18px - 26px;
+            y: 9px;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown);
+            clicked => { root.settings-open(); }
+            Gear {
+                x: (parent.width - 15px) / 2;
+                y: (parent.height - 15px) / 2;
+                width: 15px;
+                height: 15px;
+                ink: #c9ccd2;
+                hole: parent.background;
             }
         }
 
@@ -1263,7 +1521,9 @@ export component Island inherits Window {
             x: 12px;
             y: 42px;
             width: min(root.place-w, root.island-w - 24px);
-            height: max(0, root.island-h - 12px - 42px - (root.music && !root.side-music ? 52px : 0));
+            // Room for the bar as far as it has come in: a card going as the
+            // island folds keeps its whole place, the bar not coming back.
+            height: max(0, root.island-h - 12px - 42px - 52px * root.bar-in);
             border-radius: 10px;
             clip: true;
 
@@ -1273,7 +1533,7 @@ export component Island inherits Window {
             if root.ghost-out < 1 && root.ghost.width > 0 : Rectangle {
                 x: 0;
                 y: root.ghost-y - 42px - root.ghost-rise * root.ghost-out;
-                width: root.place-w;
+                width: root.ghost-w;
                 height: root.ghost-h;
                 border-radius: 10px;
                 clip: true;
@@ -1334,10 +1594,10 @@ export component Island inherits Window {
                     visible: !root.dnd;
                     x: 100px;
                     y: parent.height - 18px - self.height;
-                    width: root.place-w - 118px;
+                    width: root.place-w-to - 118px;
                     height: dnd-pills.preferred-height;
                     dnd-pills := FlexboxLayout {
-                    width: root.place-w - 118px;
+                    width: root.place-w-to - 118px;
                     spacing: 8px;
                     alignment: start;
                     Pill {
@@ -1735,10 +1995,10 @@ export component Island inherits Window {
                     visible: root.card == CardKind.question;
                     x: 100px;
                     y: parent.height - 18px - self.height;
-                    width: root.place-w - 118px;
+                    width: root.place-w-to - 118px;
                     height: pills.preferred-height;
                     pills := FlexboxLayout {
-                        width: root.place-w - 118px;
+                        width: root.place-w-to - 118px;
                         spacing: 8px;
                         alignment: stretch;
                         for answer[i] in root.answers : Pill {
@@ -2046,7 +2306,7 @@ export component SettingsWindow inherits Window {
                 viewbox-width: 10;
                 viewbox-height: 10;
                 stroke: close.has-hover ? #f5f6f8 : #8e939c;
-                stroke-width: 1.4px;
+                stroke-width: 1.6px;
                 stroke-line-cap: round;
                 commands: "M1 1l8 8M9 1 1 9";
             }

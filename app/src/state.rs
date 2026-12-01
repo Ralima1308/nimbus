@@ -1776,10 +1776,10 @@ mod tests {
     fn a_card_folded_with_later_stays_on_screen_when_the_music_pauses() {
         let now = Instant::now();
         let mut m = Model::new();
-        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }), now);
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true, timeline: None }), now);
         bash(&mut m, "r1", now);
         m.later();
-        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: false }), now);
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: false, timeline: None }), now);
         m.tick(now + HIDE_AFTER * 2);
         assert_eq!(m.view(), View::Compact, "the request still waits");
     }
@@ -2151,7 +2151,7 @@ mod tests {
     }
 
     fn song(playing: bool) -> Option<Song> {
-        Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing })
+        Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing, timeline: None })
     }
 
     #[test]
@@ -2254,7 +2254,7 @@ mod tests {
     #[test]
     fn a_song_without_an_artist_shows_its_title_alone() {
         let mut m = Model::new();
-        m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true }), Instant::now());
+        m.set_song(Some(Song { title: "Advertisement".into(), artist: String::new(), playing: true, timeline: None }), Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Song("Advertisement".into()));
         m.set_song(None, Instant::now());
         assert_eq!(m.folded(Instant::now()), Folded::Clock);
@@ -2820,7 +2820,7 @@ mod tests {
     fn the_power_line_stands_its_seconds_over_the_song_and_the_session() {
         let now = Instant::now();
         let mut m = Model::new();
-        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true }), now);
+        m.set_song(Some(Song { title: "Kids".into(), artist: "MGMT".into(), playing: true, timeline: None }), now);
         m.mouse_left(now);
         m.tick(now + HIDE_AFTER);
         let t = now + HIDE_AFTER;

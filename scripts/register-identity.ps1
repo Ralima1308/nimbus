@@ -19,6 +19,8 @@ if ($Remove) { "Removed"; return }
 
 # The package holds no files: the logo it names is read beside nimbus.exe.
 New-Item -ItemType Directory -Force (Join-Path $release "Assets") | Out-Null
-Copy-Item (Join-Path $root "app\identity\package\Assets\logo.png") (Join-Path $release "Assets\logo.png") -Force
+# With its forms without the taskbar's accent plate, listed in resources.pri.
+Copy-Item (Join-Path $root "app\identity\external\Assets\*.png") (Join-Path $release "Assets") -Force
+Copy-Item (Join-Path $root "app\identity\external\resources.pri") $release -Force
 Add-AppxPackage -Path (Join-Path $root "app\identity\nimbus-identity.msix") -ExternalLocation $release
 (Get-AppxPackage Nimbus.Windows).PackageFullName

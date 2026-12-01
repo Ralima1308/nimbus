@@ -67,6 +67,16 @@ const PANEL_W: f32 = 720.0;
 thread_local! {
     /// The island's state. Only the UI thread touches it.
     static MODEL: RefCell<state::Model> = RefCell::new(state::Model::new());
+    /// Play/pause as pressed, shown at once and until Spotify says the same
+    /// or `PLAY_TRUST` passes (the owner, 2026-12-01: "Nie auf den Server
+    /// warten"; the button changed only once Spotify had answered).
+    static PLAY_PRESSED: Cell<Option<(bool, Instant)>> = const { Cell::new(None) };
+    /// A jump in the track as asked, shown at once and until Spotify's
+    /// timeline comes round to it or `SEEK_TRUST` passes.
+    static SEEK_PRESSED: Cell<Option<(Duration, Instant)>> = const { Cell::new(None) };
+    /// Moves the progress bar on while the island is open and a song plays;
+    /// folded or paused it does not run (nothing to see, nothing to pay).
+    static PROGRESS: Timer = Timer::default();
     /// Wakes the model at its next deadline: one single-shot timer, so an
     /// island with nothing pending asks for no wake-ups at all.
     static WAKE: Timer = Timer::default();
@@ -150,6 +160,74 @@ thread_local! {
     /// What uses the microphone and the camera, as last read (capture.rs),
     /// for the model while "Mikrofon und Kamera anzeigen" is on.
     static CAPTURE: RefCell<state::Capture> = RefCell::new(state::Capture::default());
+}
+
+/// How long a jump is shown against Spotify's older word.
+const SEEK_TRUST: Duration = Duration::from_millis(2500);
+/// How often the progress bar moves on: a 4-minute song is 0.2 px a step.
+const PROGRESS_STEP: Duration = Duration::from_millis(250);
+
+/// Where the song stands for the progress bar: Spotify's timeline gone on by
+/// the clock, or a jump just asked for until Spotify has caught up.
+fn song_progress(now: Instant) -> Option<(Duration, music::Timeline)> {
+    let (timeline, playing) = MODEL.with_borrow(|m| m.song().and_then(|s| Some((s.timeline?, s.playing))))?;
+    let spotify = timeline.now(playing, now);
+    let position = match SEEK_PRESSED.get() {
+        Some((to, at)) if now.saturating_duration_since(at) < SEEK_TRUST => {
+            let asked = timeline.length.min(to + if playing { now.saturating_duration_since(at) } else { Duration::ZERO });
+            if spotify.abs_diff(asked) < Duration::from_millis(1500) {
+                SEEK_PRESSED.set(None);
+                spotify
+            } else {
+                asked
+            }
+        }
+        _ => {
+            SEEK_PRESSED.set(None);
+            spotify
+        }
+    };
+    Some((position, timeline))
+}
+
+/// The progress bar as it stands now, and its clock running only while the
+/// island is open and the song plays.
+fn show_progress(ui: &Island) {
+    let progress = song_progress(Instant::now());
+    let (position, length, seekable) =
+        progress.map_or((0.0, 0.0, false), |(p, t)| (p.as_secs_f32(), t.length.as_secs_f32(), t.seekable));
+    ui.set_song_pos(position);
+    ui.set_song_len(length);
+    ui.set_song_seekable(seekable);
+    let run = progress.is_some()
+        && MODEL.with_borrow(|m| m.view() == state::View::Open && m.song().is_some_and(|s| s.playing));
+    PROGRESS.with(|timer| {
+        if run && !timer.running() {
+            let weak = ui.as_weak();
+            timer.start(TimerMode::Repeated, PROGRESS_STEP, move || {
+                if let Some(ui) = weak.upgrade() {
+                    show_progress(&ui);
+                }
+            });
+        } else if !run && timer.running() {
+            timer.stop();
+        }
+    });
+}
+
+/// How long a pressed play/pause is shown against what Spotify says.
+const PLAY_TRUST: Duration = Duration::from_millis(1500);
+
+/// What play/pause shows: Spotify's state, or the press while it is fresh
+/// and Spotify has not come round to it yet.
+fn shown_playing(spotify: bool) -> bool {
+    match PLAY_PRESSED.get() {
+        Some((pressed, at)) if pressed != spotify && at.elapsed() < PLAY_TRUST => pressed,
+        _ => {
+            PLAY_PRESSED.set(None);
+            spotify
+        }
+    }
 }
 
 /// Spotify's song from the listener's thread, on the UI thread now. A new song
@@ -271,7 +349,7 @@ fn sync_note(ui: &Island) {
         if open {
             let previous = unsafe { GetForegroundWindow() } as isize;
             NOTE_PREVIOUS.set(if previous == HWND.get() { 0 } else { previous });
-            take_keyboard(island);
+            take_keyboard(island, "note");
             ui.set_note_focus_asked(ui.get_note_focus_asked() + 1);
         }
         if !open {
@@ -294,11 +372,13 @@ fn sync_note(ui: &Island) {
     ui.set_note_open(open);
 }
 
-/// The island takes the keyboard for the note. Windows may refuse a plain
+/// A window of Nimbus' comes to the front with the keyboard: the island for
+/// the note, the settings window from the gear. Windows may refuse a plain
 /// SetForegroundWindow (the owner, 2026-12-01: note opened by mouse, pointer
-/// off the island, Esc, Ctrl+Alt+K: the note had no focus); then the island
-/// borrows the input of the window in front for the moment of the switch.
-fn take_keyboard(island: windows_sys::Win32::Foundation::HWND) {
+/// off the island, Esc, Ctrl+Alt+K: the note had no focus; the settings
+/// opened from the island stayed behind); then it borrows the input of the
+/// window in front for the moment of the switch. `what` names it in the log.
+fn take_keyboard(island: windows_sys::Win32::Foundation::HWND, what: &str) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetWindowThreadProcessId};
@@ -318,9 +398,9 @@ fn take_keyboard(island: windows_sys::Win32::Foundation::HWND) {
             AttachThreadInput(ours, theirs, 0);
         }
         log::line(if GetForegroundWindow() == island {
-            "note: the keyboard taken over the window in front"
+            format!("{what}: the keyboard taken over the window in front")
         } else {
-            "note: Windows did not hand the island the keyboard"
+            format!("{what}: Windows did not hand it the keyboard")
         });
     }
 }
@@ -698,7 +778,17 @@ fn show_settings(island: &Island) {
     show_agents(&window);
     show_notice_apps(&window);
     let _ = window.show();
-    window.window().with_winit_window(|w| w.focus_window());
+    window.window().with_winit_window(|w| {
+        // Back from the taskbar if it was down there, then in front with the
+        // keyboard, also when asked from the island, which never has it.
+        w.set_minimized(false);
+        w.focus_window();
+        if let Ok(handle) = w.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                take_keyboard(h.hwnd.get() as windows_sys::Win32::Foundation::HWND, "settings");
+            }
+        }
+    });
 }
 
 /// Shows the time and wakes again just after the next minute begins.
@@ -969,6 +1059,7 @@ fn step_back(ui: &Island) {
 struct Ghost {
     picture: Image,
     y: f32,
+    width: f32,
     height: f32,
 }
 
@@ -996,7 +1087,7 @@ fn card_picture(ui: &Island) -> Option<Ghost> {
             *out = Rgba8Pixel { a: 255, ..*p };
         }
     }
-    Some(Ghost { picture: Image::from_rgba8(picture), y: ui.get_card_y(), height: ui.get_card_h() })
+    Some(Ghost { picture: Image::from_rgba8(picture), y: ui.get_card_y(), width: ui.get_card_w(), height: ui.get_card_h() })
 }
 
 /// Plays how the card place changes (motion.rs): the card going leaves a
@@ -1020,6 +1111,7 @@ fn move_cards(ui: &Island, effects: bool) {
             let n = ui.get_ghosts() + 1;
             ui.set_ghost(ghost.picture);
             ui.set_ghost_y(ghost.y);
+            ui.set_ghost_w(ghost.width);
             ui.set_ghost_h(ghost.height);
             ui.set_ghost_rise(exit.rise);
             ui.set_ghost_for(exit.ms);
@@ -1173,7 +1265,7 @@ fn apply(ui: &Island) {
         if let Some(song) = m.song() {
             ui.set_song_title(song.title.as_str().into());
             ui.set_song_artist(song.artist.as_str().into());
-            ui.set_playing(song.playing);
+            ui.set_playing(shown_playing(song.playing));
         }
     });
     // "Alles ruhig": nothing in the card place, no session. The open island
@@ -1182,6 +1274,7 @@ fn apply(ui: &Island) {
     let quiet = card_place() == motion::Place::Overview && MODEL.with_borrow(|m| m.overview().is_none());
     ui.set_calm(quiet);
     ui.set_open(view == state::View::Open);
+    show_progress(ui);
     ui.set_shown(view != state::View::Hidden);
     show_music(ui, view == state::View::Compact, effects);
     MODEL.with_borrow(|m| {
@@ -1500,6 +1593,15 @@ fn main() -> Result<(), slint::PlatformError> {
         Some(text) => island.set_note_text(text.into()),
         None => island.set_note_readonly(true),
     }
+    // The gear at the top right: the settings window, as from the tray.
+    island.on_settings_open({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                show_settings(&ui);
+            }
+        }
+    });
     island.on_note_toggle({
         let weak = island.as_weak();
         move || {
@@ -1522,8 +1624,37 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     island.on_previous(|| music::control(music::Action::Previous));
-    island.on_play_pause(|| music::control(music::Action::PlayPause));
+    island.on_play_pause({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let next = !ui.get_playing();
+                PLAY_PRESSED.set(Some((next, Instant::now())));
+                ui.set_playing(next);
+                let weak = ui.as_weak();
+                // Back to what Spotify says if it never comes round.
+                Timer::single_shot(PLAY_TRUST + Duration::from_millis(50), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        apply(&ui);
+                    }
+                });
+            }
+            music::control(music::Action::PlayPause);
+        }
+    });
     island.on_next(|| music::control(music::Action::Next));
+    // A jump in the track: the bar stands there at once, Spotify follows.
+    island.on_seek({
+        let weak = island.as_weak();
+        move |seconds| {
+            let to = Duration::from_secs_f32(seconds.max(0.0));
+            SEEK_PRESSED.set(Some((to, Instant::now())));
+            if let Some(ui) = weak.upgrade() {
+                show_progress(&ui);
+            }
+            music::control(music::Action::Seek(to));
+        }
+    });
     island.on_shape_moved({
         let weak = island.as_weak();
         move || {

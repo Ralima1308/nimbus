@@ -103,3 +103,30 @@ $writer.Flush()
 $file = Join-Path $PSScriptRoot "..\app\nimbus.ico"
 [System.IO.File]::WriteAllBytes([System.IO.Path]::GetFullPath($file), $out.ToArray())
 "app\nimbus.ico: $($sizes -join ', ') px"
+
+# The taskbar's logo without Windows' plate: a sparse package whose logo has
+# no "unplated" form is drawn on a plate in the accent colour, which showed as
+# blue corners round the settings window's button (the owner, 2026-12-01).
+# These sit beside nimbus.exe with the logo, outside the signed package (no
+# re-signing), and resources.pri tells Windows they are there. makepri comes
+# with the Windows SDK.
+$external = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\app\identity\external"))
+$assets = Join-Path $external "Assets"
+New-Item -ItemType Directory -Force $assets | Out-Null
+Get-ChildItem $assets -Filter "logo.targetsize-*" | Remove-Item
+Copy-Item (Join-Path $PSScriptRoot "..\app\identity\package\Assets\logo.png") (Join-Path $assets "logo.png") -Force
+foreach ($size in 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256) {
+  $bitmap = Draw-Icon $size
+  foreach ($form in "altform-unplated", "altform-lightunplated") {
+    $bitmap.Save((Join-Path $assets "logo.targetsize-$($size)_$form.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  }
+  $bitmap.Dispose()
+}
+$makepri = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makepri.exe" | Sort-Object FullName | Select-Object -Last 1
+if (-not $makepri) { throw "makepri.exe not found (Windows SDK)" }
+$config = Join-Path $env:TEMP "nimbus-priconfig.xml"
+& $makepri.FullName createconfig /cf $config /dq en-US /o | Out-Null
+& $makepri.FullName new /pr $external /cf $config /mn (Join-Path $PSScriptRoot "..\app\identity\package\AppxManifest.xml") /of (Join-Path $external "resources.pri") /o | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "makepri failed" }
+Remove-Item $config
+"app\identity\external: unplated logos and resources.pri"

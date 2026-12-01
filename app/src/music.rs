@@ -7,6 +7,7 @@
 // and hands the island what Spotify plays now.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
@@ -31,6 +32,28 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// Where in the track Spotify is, as far as it has said.
+    pub timeline: Option<Timeline>,
+}
+
+/// The track's length and where Spotify was in it at `at`. Spotify says it
+/// only every few seconds and after a jump; while it plays, the island goes
+/// on from here by the clock (`Timeline::now`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeline {
+    pub position: Duration,
+    pub length: Duration,
+    pub at: Instant,
+    /// Spotify takes a jump (`Action::Seek`).
+    pub seekable: bool,
+}
+
+impl Timeline {
+    /// Where the track is at `now`: from the last word on, while it plays.
+    pub fn now(&self, playing: bool, now: Instant) -> Duration {
+        let gone = if playing { now.saturating_duration_since(self.at) } else { Duration::ZERO };
+        (self.position + gone).min(self.length)
+    }
 }
 
 /// A cover, decoded and scaled down: RGBA, `COVER_SIZE` square.
@@ -45,6 +68,8 @@ pub enum Action {
     Previous,
     PlayPause,
     Next,
+    /// To this point in the track.
+    Seek(Duration),
 }
 
 /// "Song - Remastered 2011 (Live) [Mono]" → "Song" (SpotifyController.shortTitle).
@@ -133,23 +158,29 @@ fn listen(sink: impl Fn(Option<Song>, Option<Cover>)) {
         }));
     }
 
-    let mut bound: Option<(Session, [Option<i64>; 2])> = None;
+    let mut bound: Option<(Session, [Option<i64>; 3])> = None;
     let mut rebind = true;
     let mut last: Option<Song> = None;
     let mut cover_for = String::new();
     loop {
         if rebind {
-            if let Some((session, [media, playback])) = bound.take() {
+            if let Some((session, [media, playback, timeline])) = bound.take() {
                 if let Some(t) = media {
                     let _ = session.RemoveMediaPropertiesChanged(t);
                 }
                 if let Some(t) = playback {
                     let _ = session.RemovePlaybackInfoChanged(t);
                 }
+                if let Some(t) = timeline {
+                    let _ = session.RemoveTimelinePropertiesChanged(t);
+                }
             }
             bound = find_session(&manager).map(|session| {
-                let tokens =
-                    [session.MediaPropertiesChanged(&wake_on(&tx)).ok(), session.PlaybackInfoChanged(&wake_on(&tx)).ok()];
+                let tokens = [
+                    session.MediaPropertiesChanged(&wake_on(&tx)).ok(),
+                    session.PlaybackInfoChanged(&wake_on(&tx)).ok(),
+                    session.TimelinePropertiesChanged(&wake_on(&tx)).ok(),
+                ];
                 (session, tokens)
             });
             rebind = false;
@@ -209,12 +240,29 @@ fn find_session(manager: &Manager) -> Option<Session> {
 fn read(session: &Session) -> windows::core::Result<(Option<Song>, MediaProperties)> {
     let props = session.TryGetMediaPropertiesAsync()?.join()?;
     let title = props.Title()?.to_string_lossy();
+    let info = session.GetPlaybackInfo().ok();
     let song = (!title.trim().is_empty()).then(|| Song {
         title: short_title(&title),
         artist: short_artist(&props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default()),
-        playing: session.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == Status::Playing),
+        playing: info.as_ref().and_then(|i| i.PlaybackStatus().ok()).is_some_and(|s| s == Status::Playing),
+        timeline: timeline(session, info.as_ref().and_then(|i| i.Controls().ok()?.IsPlaybackPositionEnabled().ok())),
     });
     Ok((song, props))
+}
+
+/// The track's timeline, its last word placed on this clock. None without a
+/// length (an ad, a player that does not say).
+fn timeline(session: &Session, seekable: Option<bool>) -> Option<Timeline> {
+    let t = session.GetTimelineProperties().ok()?;
+    let ticks = |span: windows::Foundation::TimeSpan| Duration::from_nanos(span.Duration.max(0) as u64 * 100);
+    let (start, end, position) = (ticks(t.StartTime().ok()?), ticks(t.EndTime().ok()?), ticks(t.Position().ok()?));
+    let length = end.checked_sub(start).filter(|l| !l.is_zero())?;
+    // LastUpdatedTime: 100 ns ticks since 1601 (UTC), as the system clock.
+    let said = t.LastUpdatedTime().ok()?.UniversalTime;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos() as i64 / 100 + 116_444_736_000_000_000;
+    let ago = Duration::from_nanos((now - said).clamp(0, 3_600 * 10_000_000) as u64 * 100);
+    let at = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+    Some(Timeline { position: position.saturating_sub(start).min(length), length, at, seekable: seekable.unwrap_or(false) })
 }
 
 /// The track's cover, decoded and scaled to `COVER_SIZE`.
@@ -246,6 +294,7 @@ pub fn control(action: Action) {
             Action::Previous => session.TrySkipPreviousAsync(),
             Action::PlayPause => session.TryTogglePlayPauseAsync(),
             Action::Next => session.TrySkipNextAsync(),
+            Action::Seek(to) => session.TryChangePlaybackPositionAsync((to.as_nanos() / 100) as i64),
         };
         if let Err(err) = request.and_then(|op| op.join()) {
             log::line(format!("music: control failed: {err}"));
@@ -270,6 +319,18 @@ mod tests {
         assert_eq!(short_artist("MGMT feat. Someone"), "MGMT");
         assert_eq!(short_artist("A ft. B"), "A");
         assert_eq!(short_artist("Daft Punk"), "Daft Punk");
+    }
+
+    #[test]
+    fn the_timeline_goes_on_by_the_clock_only_while_it_plays() {
+        let at = Instant::now();
+        let t = Timeline { position: Duration::from_secs(60), length: Duration::from_secs(200), at, seekable: true };
+        let later = at + Duration::from_secs(5);
+        assert_eq!(t.now(true, later), Duration::from_secs(65));
+        assert_eq!(t.now(false, later), Duration::from_secs(60));
+        // Never past the end, never before the word.
+        assert_eq!(t.now(true, at + Duration::from_secs(500)), Duration::from_secs(200));
+        assert_eq!(t.now(true, at - Duration::from_secs(1)), Duration::from_secs(60));
     }
 
     #[test]
