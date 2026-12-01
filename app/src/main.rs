@@ -112,6 +112,9 @@ thread_local! {
     /// had it since: a click elsewhere then closes the note.
     static NOTE_KEYS: Cell<bool> = const { Cell::new(false) };
     static NOTE_HAD_FOCUS: Cell<bool> = const { Cell::new(false) };
+    /// The window that had the keyboard before the note took it, to have it
+    /// back when the note closes (as the search bar does).
+    static NOTE_PREVIOUS: Cell<isize> = const { Cell::new(0) };
     /// Saves the note half a second after typing pauses.
     static NOTE_SAVE: Timer = Timer::default();
     /// The orb fixed by --state, for measuring.
@@ -157,8 +160,11 @@ fn on_song(ui: &Island, song: Option<music::Song>, cover: Option<music::Cover>) 
     if let Some(cover) = cover {
         let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&cover.rgba, cover.size, cover.size);
         ui.set_cover(Image::from_rgba8(pixels));
+        let [r, g, b] = cover.tint;
+        ui.set_cover_tint(slint::Color::from_rgb_u8(r, g, b));
     } else if changed {
         ui.set_cover(Image::default());
+        ui.set_cover_tint(slint::Color::from_rgb_u8(0x14, 0x15, 0x18));
     }
     if let Some(s) = &song {
         MIDDLE.with_borrow_mut(|m| m.song(&s.title, &s.artist));
@@ -261,15 +267,62 @@ fn sync_note(ui: &Island) {
         NOTE_KEYS.set(open);
         NOTE_HAD_FOCUS.set(false);
         set_island_style();
+        let island = HWND.get() as windows_sys::Win32::Foundation::HWND;
         if open {
-            unsafe { SetForegroundWindow(HWND.get() as windows_sys::Win32::Foundation::HWND) };
+            let previous = unsafe { GetForegroundWindow() } as isize;
+            NOTE_PREVIOUS.set(if previous == HWND.get() { 0 } else { previous });
+            take_keyboard(island);
+            ui.set_note_focus_asked(ui.get_note_focus_asked() + 1);
         }
         if !open {
             NOTE_SAVE.with(|t| t.stop());
             save_note(ui);
+            // Closed with Esc or its key, the island still has the keyboard:
+            // it goes back to the window that had it. Otherwise the island
+            // stayed in front, and the next opening found it there already,
+            // so Windows did not activate it again and the note had no focus
+            // (the owner, 2026-12-01). A click elsewhere has handed it on.
+            let previous = NOTE_PREVIOUS.replace(0) as windows_sys::Win32::Foundation::HWND;
+            if unsafe { GetForegroundWindow() } == island
+                && !previous.is_null()
+                && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(previous) } != 0
+            {
+                unsafe { SetForegroundWindow(previous) };
+            }
         }
     }
     ui.set_note_open(open);
+}
+
+/// The island takes the keyboard for the note. Windows may refuse a plain
+/// SetForegroundWindow (the owner, 2026-12-01: note opened by mouse, pointer
+/// off the island, Esc, Ctrl+Alt+K: the note had no focus); then the island
+/// borrows the input of the window in front for the moment of the switch.
+fn take_keyboard(island: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetWindowThreadProcessId};
+    unsafe {
+        SetForegroundWindow(island);
+        if GetForegroundWindow() == island {
+            return;
+        }
+        let front = GetForegroundWindow();
+        let theirs = GetWindowThreadProcessId(front, std::ptr::null_mut());
+        let ours = GetCurrentThreadId();
+        let attached = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, 1) != 0;
+        BringWindowToTop(island);
+        SetForegroundWindow(island);
+        SetFocus(island);
+        if attached {
+            AttachThreadInput(ours, theirs, 0);
+        }
+        log::line(if GetForegroundWindow() == island {
+            "note: the keyboard taken over the window in front"
+        } else {
+            "note: Windows did not hand the island the keyboard"
+        });
+    }
 }
 
 /// The island's extended style: a tool window, so never in the taskbar or
@@ -931,7 +984,7 @@ fn card_picture(ui: &Island) -> Option<Ghost> {
     let at = ui.get_card_at();
     let (x, y) = ((at.x * scale).round(), (at.y * scale).round());
     let (w, h) = ((ui.get_card_w() * scale).round() as u32, (ui.get_card_h() * scale).round() as u32);
-    if x < 0.0 || y < 0.0 || x as u32 + w > shot.width() || y as u32 + h > shot.height() {
+    if w == 0 || h == 0 || x < 0.0 || y < 0.0 || x as u32 + w > shot.width() || y as u32 + h > shot.height() {
         return None;
     }
     let (x, y, stride) = (x as usize, y as usize, shot.width() as usize);
@@ -1568,11 +1621,13 @@ fn main() -> Result<(), slint::PlatformError> {
             // would leave a still pointer below it and fold it. That space
             // counts until the pointer has been over the island as it is now.
             let (w, h) = if ui.get_open() {
+                // As wide as island.slint makes the open island (`open-w`).
+                let open_w = ui.get_island_w_to();
                 let open_h = ui.get_open_h();
-                if within(640.0, open_h) || reach.get() < open_h {
+                if within(open_w, open_h) || reach.get() < open_h {
                     reach.set(open_h);
                 }
-                (640.0, reach.get())
+                (open_w, reach.get())
             } else {
                 reach.set(0.0);
                 // Folded: 288 × 36, wider while music plays.

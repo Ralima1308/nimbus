@@ -37,6 +37,8 @@ pub struct Song {
 pub struct Cover {
     pub rgba: Vec<u8>,
     pub size: u32,
+    /// The cover's leading colour, for the faint tint behind the music.
+    pub tint: [u8; 3],
 }
 
 pub enum Action {
@@ -228,7 +230,9 @@ fn cover(props: &MediaProperties) -> Option<Cover> {
     reader.ReadBytes(&mut bytes).ok()?;
     let image = image::load_from_memory(&bytes).ok()?;
     let square = image.resize_to_fill(COVER_SIZE, COVER_SIZE, image::imageops::FilterType::Triangle);
-    Some(Cover { rgba: square.to_rgba8().into_raw(), size: COVER_SIZE })
+    let rgba = square.to_rgba8().into_raw();
+    let tint = tint(&rgba);
+    Some(Cover { rgba, size: COVER_SIZE, tint })
 }
 
 /// One of the bar's buttons, on a thread of its own: the request waits on Windows.
@@ -273,5 +277,51 @@ mod tests {
         assert!(is_spotify_app("Spotify.exe"));
         assert!(is_spotify_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
         assert!(!is_spotify_app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"));
+    }
+}
+
+/// The colour a cover leads with: each pixel weighs by how vivid it is
+/// (saturation times brightness, squared), so a few strong colours win over
+/// a grey or black field and the mix does not turn muddy. A cover with no
+/// colour at all gives its plain average, a grey.
+pub fn tint(rgba: &[u8]) -> [u8; 3] {
+    let (mut sum, mut weight, mut plain) = ([0f64; 3], 0f64, [0f64; 3]);
+    let mut count = 0f64;
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b) = (px[0] as f64, px[1] as f64, px[2] as f64);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let vivid = if max == 0.0 { 0.0 } else { (max - min) / max * max / 255.0 };
+        let w = vivid * vivid;
+        for (i, c) in [r, g, b].into_iter().enumerate() {
+            sum[i] += c * w;
+            plain[i] += c;
+        }
+        weight += w;
+        count += 1.0;
+    }
+    if count == 0.0 {
+        return [0, 0, 0];
+    }
+    let pick = if weight > count * 0.002 { sum.map(|c| c / weight) } else { plain.map(|c| c / count) };
+    pick.map(|c| c.round().clamp(0.0, 255.0) as u8)
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::tint;
+
+    #[test]
+    fn a_strong_colour_wins_over_a_dark_field() {
+        // Nine black pixels and one red: the tint is red, not a dark brown.
+        let mut rgba = vec![0u8; 40];
+        rgba[36..40].copy_from_slice(&[220, 30, 30, 255]);
+        assert_eq!(tint(&rgba), [220, 30, 30]);
+    }
+
+    #[test]
+    fn a_grey_cover_gives_its_average() {
+        let rgba = [100u8, 100, 100, 255, 140, 140, 140, 255];
+        assert_eq!(tint(&rgba), [120, 120, 120]);
     }
 }

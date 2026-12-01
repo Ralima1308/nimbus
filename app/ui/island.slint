@@ -114,31 +114,39 @@ component Orb inherits Rectangle {
         }
     }
 
-    // A blue arc circles the orb.
-    if root.state == OrbState.working || root.arc-on > 0 : arc := Path {
-        property <angle> from: root.still ? -90deg : mod(animation-tick() / 1ms, 1300) / 1300 * 360deg;
-        property <angle> to: self.from + 130deg;
+    // A blue arc circles the orb, a comet: its head round and full, its
+    // tail fading to nothing along the arc (the owner, 2026-12-01: the old
+    // gradient across the box left the tail cut off at a third). 24 short
+    // pieces over 200 deg, each a little more opaque (squared, so the fade
+    // runs out softly), butt ends overlapping by half a degree so no seam
+    // shows; only the head has a round cap.
+    property <angle> spin: root.still ? -90deg : mod(animation-tick() / 1ms, 1300) / 1300 * 360deg;
+    if root.state == OrbState.working || root.arc-on > 0 : Rectangle {
         width: root.width * root.swell;
         height: root.height * root.swell;
         opacity: root.arc-on;
-        viewbox-width: 40;
-        viewbox-height: 40;
-        fill: transparent;
-        // It fades out towards its tail, as on the mockups: a gradient along
-        // the chord from its tail to its head, turning with it.
-        stroke: @linear-gradient(arc.from + 65deg + 180deg, root.ring-color.with-alpha(0) 0%, root.ring-color 100%);
-        stroke-width: root.width / 12;
-        stroke-line-cap: round;
-        MoveTo {
-            x: 20 + 17 * cos(arc.from);
-            y: 20 + 17 * sin(arc.from);
-        }
-        ArcTo {
-            x: 20 + 17 * cos(arc.to);
-            y: 20 + 17 * sin(arc.to);
-            radius-x: 17;
-            radius-y: 17;
-            sweep: true;
+        for i in 24 : Path {
+            property <angle> a0: root.spin - 200deg + i * 200deg / 24;
+            property <angle> a1: self.a0 + 200deg / 24 + (i < 23 ? 0.5deg : 0deg);
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 40;
+            viewbox-height: 40;
+            fill: transparent;
+            stroke: root.ring-color.with-alpha(pow((i + 1) / 24, 2));
+            stroke-width: root.width / 12;
+            stroke-line-cap: i == 23 ? round : butt;
+            MoveTo {
+                x: 20 + 17 * cos(parent.a0);
+                y: 20 + 17 * sin(parent.a0);
+            }
+            ArcTo {
+                x: 20 + 17 * cos(parent.a1);
+                y: 20 + 17 * sin(parent.a1);
+                radius-x: 17;
+                radius-y: 17;
+                sweep: true;
+            }
         }
     }
 
@@ -520,6 +528,25 @@ component MusicBar inherits Rectangle {
     background: #f5f6f8;
 }
 
+// A light behind a box: brightest at (`cx`, `cy`), gone `reach` away, like
+// light at the end of a tunnel (the owner, 2026-12-01). Slint's radial
+// gradient is centred and reaches its last stop at the square's corners, not
+// its sides: a square only reach x 1.414 wide still had light at its sides
+// and showed them as straight cuts. So the square is twice the reach wide,
+// the light is out at 70.7 % (reach over the corner's distance), and
+// nothing is left at its edges. The box clips it.
+component Glow inherits Rectangle {
+    in property <color> tint;
+    in property <length> cx;
+    in property <length> cy;
+    in property <length> reach;
+    x: self.cx - self.width / 2;
+    y: self.cy - self.height / 2;
+    width: self.reach * 2;
+    height: self.width;
+    background: @radial-gradient(circle, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0.16) 24.7%, root.tint.with-alpha(0) 70.7%, root.tint.with-alpha(0) 100%);
+}
+
 export component Island inherits Window {
     default-font-family: "Inter";
     no-frame: true;
@@ -618,6 +645,17 @@ export component Island inherits Window {
     in property <string> song-artist;
     in property <bool> playing;
     in property <image> cover;
+    // The cover's leading colour (music.rs) and the session's state colour lie
+    // faintly behind their boxes, a light from the cover or the orb that is
+    // gone half the box's width away (`Glow`; the owner, 2026-12-01). They glide over 400 ms.
+    in property <color> cover-tint: #141518;
+    property <color> music-glow: root.cover-tint;
+    animate music-glow { duration: 400ms; easing: ease-in-out; }
+    property <color> state-glow: root.ov-state == OrbState.working ? #3b9eff
+        : root.ov-state == OrbState.waiting ? #f5a524
+        : root.ov-state == OrbState.error ? #ff5a52
+        : root.ov-state == OrbState.finished ? #2fbf71 : #141518;
+    animate state-glow { duration: 400ms; easing: ease-in-out; }
     callback previous();
     callback play-pause();
     callback next();
@@ -638,6 +676,9 @@ export component Island inherits Window {
     // note.txt is there but cannot be read.
     in property <bool> note-open;
     in-out property <string> note-text;
+    // main.rs raises it once the island has the keyboard for the note: the
+    // field takes the focus again, the cursor after the last character.
+    in property <int> note-focus-asked;
     in property <bool> note-readonly;
     callback note-toggle();
     callback note-edited();
@@ -684,36 +725,59 @@ export component Island inherits Window {
 
     // A question card grows by its text's second line and by each further row
     // of answers (Coucou's QUESTION_PICKER_H: room for two rows of them).
+    // Do not disturb's picker grows the same way when its four choices need
+    // a second row (a narrower card place, beside Spotify's panel).
     property <length> ask-extra: root.card == CardKind.question
-        ? heading.height - one-line.preferred-height + pills.preferred-height - 28px : 0;
+        ? heading.height - one-line.preferred-height + pills.preferred-height - 28px
+        : root.card == CardKind.none && !root.note-open && root.dnd-shown && !root.dnd
+        ? dnd-pills.preferred-height - 28px : 0;
     // Open with nothing to show ("Alles ruhig"): the island is only as tall as
     // that needs, 112 instead of 160 px (the refined board, 6: Apple's
     // expanded island grows with its content). main.rs decides it: only as
     // the island opens, never shrinking an open island from under the pointer.
     in property <bool> calm;
-    property <length> calm-cut: root.calm ? 48px : 0;
+    // With only a song (no session) the empty card goes too: the island is
+    // the button row and Spotify's bar, 98 px (the owner, 2026-12-01).
+    property <bool> only-music: root.calm && root.music;
+    property <length> calm-cut: root.only-music ? 114px : root.calm ? 48px : 0;
+    // A song beside something to show: the card place keeps about 70 % at
+    // the left, Spotify stands in a panel at the right, as tall as the card
+    // (the owner, 2026-12-01: horizontal instead of a bar underneath).
+    property <bool> side-music: root.music && !root.only-music;
+    property <length> side-w: 180px;
+    // 12 px between the two, as from the island's sides (the owner,
+    // 2026-12-01: every box the same gap and radius).
+    // The open island's width, the one place to change it: every box and card
+    // takes its width from these, inside 12 px from the island's sides.
+    property <length> open-w: 640px;
+    property <length> inner-w: root.open-w - 24px;
+    property <length> place-w: root.side-music ? root.inner-w - root.side-w - 12px : root.inner-w;
     // Windows' "Animationseffekte" off (main.rs reads it): nothing moves, the
     // open content only fades (the refined board, 8).
     in property <bool> reduce-motion;
     // The open island's height, also for the pointer poll in main.rs.
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    out property <length> open-h: 160px + root.ask-extra + (root.music ? 52px : 0) - root.calm-cut;
+    out property <length> open-h: 160px + root.ask-extra + (root.music && !root.side-music ? 52px : 0) - root.calm-cut;
 
     // Opening and folding as Coucou's island: the island's size and corners
     // and the orb head for these, and main.rs moves them there frame by frame
     // (motion::Shape): what grows follows Coucou's spring, what shrinks its
     // 340 ms curve, and the orb springs either way. Slint has no springs.
     // Folded 36 px tall (32 until 2026-11-19), 48 px wider while music plays.
-    out property <length> island-w-to: root.open ? 640px : root.music-wide ? 336px : 288px;
+    out property <length> island-w-to: root.open ? root.open-w : root.music-wide ? 336px : 288px;
     out property <length> island-h-to: root.open ? root.open-h : 36px;
     out property <length> island-r-to: root.open ? 22px : 16px;
     // Folded 30 px (22 before 2026-11-07, 26 until 2026-11-19: "zu klein, man
     // übersieht ihn"), centred at (32, 18). Open, centred on the card, also
     // on a taller question card; on the short "Alles ruhig" card a size
     // smaller, same centre.
-    out property <length> orb-x-to: !root.open ? 17px : root.calm ? 43px : 34px;
-    out property <length> orb-y-to: !root.open ? 3px : root.calm ? 51px : 66px + root.ask-extra / 2;
-    out property <length> orb-w-to: !root.open ? 30px : root.calm ? 40px : 58px;
+    // With only a song it moves up into the button row, at the left as the
+    // buttons stand at the right: 18 px in, 9 px down, as large as they are
+    // (the owner, 2026-12-01).
+    property <bool> orb-up: root.only-music && root.card == CardKind.none && !root.dnd-shown && !root.note-open;
+    out property <length> orb-x-to: !root.open ? 17px : root.orb-up ? 18px : root.calm ? 43px : 34px;
+    out property <length> orb-y-to: !root.open ? 3px : root.orb-up ? 9px : root.calm ? 51px : 66px + root.ask-extra / 2;
+    out property <length> orb-w-to: !root.open ? 30px : root.orb-up ? 26px : root.calm ? 40px : 58px;
     in-out property <length> island-w: 288px;
     in-out property <length> island-h: 36px;
     in-out property <length> island-r: 16px;
@@ -886,10 +950,10 @@ export component Island inherits Window {
         // when a card grows or goes (the refined board, 5), and keeps 12 px
         // from the island's sides as the cards do, rounded, its content
         // standing still.
-        if root.music : Rectangle {
+        if root.music && !root.side-music : Rectangle {
             x: 12px;
             y: root.island-h - 12px - 44px;
-            width: min(616px, root.island-w - 24px);
+            width: min(root.inner-w, root.island-w - 24px);
             height: 44px;
             border-radius: 10px;
             clip: true;
@@ -897,10 +961,16 @@ export component Island inherits Window {
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown);
+            Glow {
+                tint: root.music-glow;
+                cx: 22px;
+                cy: 22px;
+                reach: parent.width / 2;
+            }
 
             HorizontalLayout {
                 x: 0;
-                width: 616px;
+                width: root.inner-w;
                 height: 44px;
                 padding-left: 8px;
                 padding-right: 8px;
@@ -910,7 +980,7 @@ export component Island inherits Window {
                     y: 8px;
                     width: 28px;
                     height: 28px;
-                    border-radius: 6px;
+                    border-radius: 2px;
                     clip: true;
                     background: #26292f;
                     Image {
@@ -959,14 +1029,99 @@ export component Island inherits Window {
             }
         }
 
+        // Open with a song beside a card or a session: Spotify's panel at the
+        // right of the card place, as tall as it, the cover and the song on
+        // top, the three buttons together under them.
+        if root.side-music : Rectangle {
+            x: 12px + root.place-w + 12px;
+            y: 42px;
+            width: root.side-w;
+            height: max(0, root.island-h - 12px - 42px);
+            border-radius: 10px;
+            clip: true;
+            background: #141518;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown);
+            // The cover, the song and the buttons are one block, 84 px tall,
+            // centred in the panel: beside a taller card it stays together
+            // (the owner, 2026-12-01: stretched apart it looked odd).
+            property <length> top: (self.height - 84px) / 2;
+            Glow {
+                tint: root.music-glow;
+                cx: 29px;
+                cy: parent.top + 21px;
+                reach: parent.width / 2;
+            }
+
+            // Nested in the panel: its radius is the panel's less the gap,
+            // 10 - 8 = 2 px, as every corner in the island.
+            Rectangle {
+                x: 8px;
+                y: parent.top;
+                width: 42px;
+                height: 42px;
+                border-radius: 2px;
+                clip: true;
+                background: #26292f;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.cover;
+                    image-fit: ImageFit.cover;
+                }
+            }
+            Text {
+                x: 60px;
+                y: parent.top + 4px;
+                width: parent.width - 70px;
+                text: root.song-title;
+                color: #f5f6f8;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                x: 60px;
+                y: parent.top + 23px;
+                width: parent.width - 70px;
+                text: root.song-artist;
+                color: #9398a1;
+                font-size: 12px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                x: 0;
+                y: parent.top + 54px;
+                width: parent.width;
+                height: 30px;
+                alignment: center;
+                spacing: 16px;
+                MediaButton {
+                    y: 1px;
+                    kind: 0;
+                    clicked => { root.previous(); }
+                }
+                MediaButton {
+                    kind: root.playing ? 2 : 1;
+                    clicked => { root.play-pause(); }
+                }
+                MediaButton {
+                    y: 1px;
+                    kind: 3;
+                    clicked => { root.next(); }
+                }
+            }
+        }
+
         // The card place as the card stands in it, for the picture of a card
         // going (main.rs): where it has moved to, and as tall as a question
         // card has grown (the note stays 106 px over a question waiting).
         card-spot := Rectangle {
             x: 12px;
             y: 42px + (1 - root.card-in) * root.enter-from;
-            width: 616px;
-            height: 106px - root.calm-cut + (root.note-open ? 0 : root.ask-extra);
+            width: root.place-w;
+            height: max(0, 106px - root.calm-cut + (root.note-open ? 0 : root.ask-extra));
         }
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
@@ -1107,8 +1262,8 @@ export component Island inherits Window {
         Rectangle {
             x: 12px;
             y: 42px;
-            width: min(616px, root.island-w - 24px);
-            height: max(0, root.island-h - 12px - 42px - (root.music ? 52px : 0));
+            width: min(root.place-w, root.island-w - 24px);
+            height: max(0, root.island-h - 12px - 42px - (root.music && !root.side-music ? 52px : 0));
             border-radius: 10px;
             clip: true;
 
@@ -1118,7 +1273,7 @@ export component Island inherits Window {
             if root.ghost-out < 1 && root.ghost.width > 0 : Rectangle {
                 x: 0;
                 y: root.ghost-y - 42px - root.ghost-rise * root.ghost-out;
-                width: 616px;
+                width: root.place-w;
                 height: root.ghost-h;
                 border-radius: 10px;
                 clip: true;
@@ -1133,11 +1288,14 @@ export component Island inherits Window {
             }
 
             // Do not disturb: how long, or how long still.
-            if root.card == CardKind.none && !root.note-open && root.dnd-shown : Rectangle {
+            // Shown and hidden rather than made with `if`: `ask-extra` reads
+            // its choices' height.
+            Rectangle {
+                visible: root.card == CardKind.none && !root.note-open && root.dnd-shown;
                 x: 0;
                 y: (1 - root.card-in) * root.enter-from;
-                width: 616px;
-                height: 106px;
+                width: root.place-w;
+                height: 106px + root.ask-extra;
                 border-radius: 10px;
                 background: #141518;
                 property <float> kept: root.open ? 1 : 0;
@@ -1170,11 +1328,16 @@ export component Island inherits Window {
                     font-weight: 600;
                     overflow: elide;
                 }
-                if !root.dnd : HorizontalLayout {
+                // The choices wrap onto as many rows as they need. The width
+                // is a plain length so the layout reports all its rows.
+                Rectangle {
+                    visible: !root.dnd;
                     x: 100px;
-                    y: parent.height - 18px - 28px;
-                    width: parent.width - 118px;
-                    height: 28px;
+                    y: parent.height - 18px - self.height;
+                    width: root.place-w - 118px;
+                    height: dnd-pills.preferred-height;
+                    dnd-pills := FlexboxLayout {
+                    width: root.place-w - 118px;
                     spacing: 8px;
                     alignment: start;
                     Pill {
@@ -1192,6 +1355,7 @@ export component Island inherits Window {
                     Pill {
                         text: "Unbegrenzt";
                         clicked => { root.dnd-for(0); }
+                    }
                     }
                 }
                 if root.dnd : HorizontalLayout {
@@ -1215,7 +1379,7 @@ export component Island inherits Window {
             if root.note-open : Rectangle {
                 x: 0;
                 y: (1 - root.card-in) * root.enter-from;
-                width: 616px;
+                width: root.place-w;
                 height: 106px;
                 border-radius: 10px;
                 background: #141518;
@@ -1248,22 +1412,37 @@ export component Island inherits Window {
                         color: #f5f6f8;
                         font-size: 13px;
                         selection-background-color: #16314d;
-                        init => { self.focus(); }
+                        // The cursor stands after the last character (the owner,
+                        // 2026-12-01): an offset past the end is clamped to it.
+                        property <int> asked: root.note-focus-asked;
+                        changed asked => { self.take(); }
+                        function take() {
+                            self.focus();
+                            self.set-selection-offsets(2147483647, 2147483647);
+                        }
+                        init => { self.take(); }
                         edited => { root.note-edited(); }
                     }
                 }
             }
 
-            if root.card == CardKind.none && !root.dnd-shown && !root.note-open : Rectangle {
+            if root.card == CardKind.none && !root.dnd-shown && !root.note-open && !root.only-music : Rectangle {
                 x: 0;
                 y: (1 - root.card-in) * root.enter-from;
-                width: 616px;
+                width: root.place-w;
                 height: 106px - root.calm-cut;
                 border-radius: 10px;
                 background: #141518;
                 property <float> kept: root.open ? 1 : 0;
                 animate kept { duration: root.fade; easing: ease-in-out; }
                 opacity: min(self.kept, root.content-shown) * root.card-in;
+                // From the orb, which stands centred at (51, 53) in the card.
+                if root.ov-who != "" : Glow {
+                    tint: root.state-glow;
+                    cx: 51px;
+                    cy: 53px;
+                    reach: parent.width / 2;
+                }
 
                 // No session: the card stays empty, only the orb beside it.
                 if root.ov-who != "" : Rectangle {
@@ -1325,7 +1504,7 @@ export component Island inherits Window {
             if root.card == CardKind.notice && !root.note-open : Rectangle {
                 x: 0;
                 y: (1 - root.card-in) * root.enter-from;
-                width: 616px;
+                width: root.place-w;
                 height: 106px;
                 border-radius: 10px;
                 background: #141518;
@@ -1441,13 +1620,21 @@ export component Island inherits Window {
                 visible: root.card != CardKind.none && root.card != CardKind.notice && !root.note-open;
                 x: 0;
                 y: (1 - root.card-in) * root.enter-from;
-                width: 616px;
+                width: root.place-w;
                 height: 106px + root.ask-extra;
                 border-radius: 10px;
                 background: #141518;
                 property <float> kept: root.open ? 1 : 0;
                 animate kept { duration: root.fade; easing: ease-in-out; }
                 opacity: min(self.kept, root.content-shown) * root.card-in;
+                // A card waits for an answer: amber light from the orb, which
+                // stands centred beside it, lower as the card grows.
+                Glow {
+                    tint: #f5a524;
+                    cx: 51px;
+                    cy: 53px + root.ask-extra / 2;
+                    reach: parent.width / 2;
+                }
 
                 Text {
                     x: 100px;
@@ -1542,15 +1729,16 @@ export component Island inherits Window {
 
                 // The answers wrap onto as many rows as they need; "Im Terminal"
                 // and "Fertig" stay at the right end of the last one. The width is
-                // a plain length (616 - 118) so the layout reports all its rows.
+                // a plain length (the card place less 118) so the layout reports
+                // all its rows.
                 Rectangle {
                     visible: root.card == CardKind.question;
                     x: 100px;
                     y: parent.height - 18px - self.height;
-                    width: 498px;
+                    width: root.place-w - 118px;
                     height: pills.preferred-height;
                     pills := FlexboxLayout {
-                        width: 498px;
+                        width: root.place-w - 118px;
                         spacing: 8px;
                         alignment: stretch;
                         for answer[i] in root.answers : Pill {

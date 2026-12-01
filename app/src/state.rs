@@ -560,7 +560,7 @@ impl Model {
         match &self.card {
             Some(card) if !card.folded => self.view = View::Open,
             _ if !self.hovered => self.fold(now),
-            _ => {}
+            _ => self.fold_if_empty(now),
         }
         if let Some((_, since)) = &mut self.held {
             *since = now;
@@ -716,6 +716,7 @@ impl Model {
             _ => None,
         };
         if dnd == Dnd::Off {
+            self.fold_if_empty(now);
             return vec![];
         }
         self.note_open = false;
@@ -903,6 +904,7 @@ impl Model {
             if at <= now {
                 self.dnd = Dnd::Off;
                 self.dnd_minute_at = None;
+                self.fold_if_empty(now);
             } else if self.dnd_minute_at.is_some_and(|m| m <= now) {
                 self.dnd_minute_at = next_minute(at, now);
             }
@@ -961,9 +963,36 @@ impl Model {
             return;
         }
         self.hide_at = None;
+        // Nothing to show: it stays folded, as Apple's idle island (the
+        // owner, 2026-12-01). The note and do not disturb come by shortcut.
+        if !self.has_content() {
+            self.view = View::Compact;
+            return;
+        }
         self.view = View::Open;
         if let Some(shown) = &mut self.notice {
             shown.until = None;
+        }
+    }
+
+    /// Whether the open island has anything to show: a session, a card, a
+    /// notification, the note, do not disturb or a song.
+    fn has_content(&self) -> bool {
+        !self.sessions.is_empty()
+            || self.card.is_some()
+            || self.notice.is_some()
+            || self.note_open
+            || self.dnd != Dnd::Off
+            || self.song.is_some()
+    }
+
+    /// An open island left with nothing to show folds, also under the pointer
+    /// (the last session ended, the note closed, do not disturb went off).
+    /// It hides a minute after the pointer has left, not before.
+    fn fold_if_empty(&mut self, now: Instant) {
+        if self.view == View::Open && !self.has_content() {
+            self.view = View::Compact;
+            self.hide_at = (!self.hovered && !self.searching).then(|| now + HIDE_AFTER);
         }
     }
 
@@ -1212,6 +1241,7 @@ impl Model {
             "Interrupt" => (Some(Orb::Idle), false),
             "SessionEnd" => {
                 self.sessions.remove(&key);
+                self.fold_if_empty(now);
                 return replies;
             }
             _ => (None, false),
@@ -1457,6 +1487,7 @@ mod tests {
     fn hover_opens_and_leaving_folds_then_hides_a_minute_later() {
         let now = Instant::now();
         let mut m = Model::new();
+        event(&mut m, "SessionStart", "a", now);
         m.mouse_entered();
         assert_eq!(m.view(), View::Open);
         m.mouse_left(now);
@@ -1468,9 +1499,46 @@ mod tests {
     }
 
     #[test]
+    fn with_nothing_to_show_the_pointer_does_not_open_the_island() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Compact);
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Compact, "a hidden island comes back folded");
+        m.open_note();
+        assert_eq!(m.view(), View::Open, "the note still opens it");
+    }
+
+    #[test]
+    fn an_open_island_left_with_nothing_to_show_folds_under_the_pointer() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_note();
+        m.mouse_entered();
+        m.close_note(now);
+        assert_eq!(m.view(), View::Compact, "the note closed");
+        assert_eq!(m.next_deadline(), None, "no hiding under the pointer");
+        m.set_dnd(Dnd::Endless, now);
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Open);
+        m.set_dnd(Dnd::Off, now);
+        assert_eq!(m.view(), View::Compact, "do not disturb went off");
+        event(&mut m, "SessionStart", "a", now);
+        m.mouse_entered();
+        assert_eq!(m.view(), View::Open);
+        event(&mut m, "SessionEnd", "a", now);
+        assert_eq!(m.view(), View::Compact, "the last session ended");
+    }
+
+    #[test]
     fn the_pointer_over_a_hidden_island_opens_it() {
         let now = Instant::now();
         let mut m = Model::new();
+        event(&mut m, "SessionStart", "a", now);
         m.mouse_left(now);
         m.tick(now + HIDE_AFTER);
         m.mouse_entered();
@@ -1482,6 +1550,7 @@ mod tests {
     fn an_open_island_does_not_hide() {
         let now = Instant::now();
         let mut m = Model::new();
+        event(&mut m, "SessionStart", "a", now);
         m.mouse_left(now);
         m.mouse_entered();
         m.tick(now + HIDE_AFTER);
@@ -1523,6 +1592,7 @@ mod tests {
     fn started_again_a_folded_island_starts_its_minute_anew_and_an_open_one_stays() {
         let now = Instant::now();
         let mut m = Model::new();
+        event(&mut m, "SessionStart", "a", now);
         m.mouse_left(now);
         let later = now + HIDE_AFTER / 2;
         m.started_again(later);
@@ -2295,6 +2365,7 @@ mod tests {
     fn closing_the_note_folds_the_island_unless_the_pointer_is_on_it() {
         let now = Instant::now();
         let mut m = Model::new();
+        event(&mut m, "SessionStart", "a", now);
         m.open_note();
         m.close_note(now);
         assert!(!m.note_open());
