@@ -1925,10 +1925,13 @@ export component Island inherits Window {
                     wrap: word-wrap;
                     overflow: elide;
                 }
+                // One line, ending before the buttons it shares the row with.
                 if root.card == CardKind.approval : Text {
                     x: 100px;
                     y: 62px;
-                    width: parent.width - 118px;
+                    width: parent.width - 118px - 190px;
+                    height: 16px;
+                    wrap: no-wrap;
                     text: root.detail;
                     color: #9398a1;
                     font-size: 12px;
