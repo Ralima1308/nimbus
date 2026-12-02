@@ -380,6 +380,15 @@ fn install_update(ui: &Island) {
     });
 }
 
+/// What a permission card asks about, on one line: a command of several
+/// lines (a heredoc, a PR's text) showed every line and ran under the buttons
+/// (the owner, 2026-12-02). Its first line with text, and "…" when more follows.
+fn one_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default().to_string();
+    if lines.next().is_some() { format!("{first} …") } else { first }
+}
+
 /// A finished download, from downloads.rs' thread, with its file's icon.
 fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(Vec<u8>, u32)>) {
     if !CONFIG.with_borrow(|c| c.show_downloads) {
@@ -1493,7 +1502,7 @@ fn show_card(ui: &Island, card: Option<&state::Card>, notice: Option<&state::Sho
             ui.set_card(CardKind::Approval);
             ui.set_who(from.into());
             ui.set_heading(format!("Darf {asker} das ausführen?").into());
-            ui.set_detail(target.as_str().into());
+            ui.set_detail(one_line(target).into());
         }
         state::Ask::Questions { list, index, picked, .. } => {
             let question = &list[*index];
@@ -2014,4 +2023,17 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     slint::run_event_loop()
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::one_line;
+
+    #[test]
+    fn a_command_of_several_lines_shows_its_first() {
+        assert_eq!(one_line("git push -q\nprintf 'x'\n"), "git push -q …");
+        assert_eq!(one_line("\n  cargo test  \n"), "cargo test");
+        assert_eq!(one_line("cargo test"), "cargo test");
+        assert_eq!(one_line(""), "");
+    }
 }
