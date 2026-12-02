@@ -131,6 +131,11 @@ fn open(island: &Island) {
     let previous = unsafe { GetForegroundWindow() } as isize;
     // Never Nimbus' own windows: the keyboard would go nowhere.
     PREVIOUS.set(if previous == WINDOW_HWND.get() || previous == crate::HWND.get() { 0 } else { previous });
+    // Over the island, as large as it in pixels: taken again at every opening,
+    // since another resolution or scale changes the island's pixels while the
+    // bar's window, hidden, kept the ones of its first opening and stood left
+    // of the island (the owner, 2026-12-02).
+    window.window().set_size(island.window().size());
     window.window().set_position(island.window().position());
     if let Err(err) = window.show() {
         log::line(format!("search: the bar's window does not show: {err}"));
