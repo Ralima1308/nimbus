@@ -162,15 +162,24 @@ pub struct Notice {
     pub app: String,
     pub title: String,
     pub body: String,
-    /// A finished download (downloads.rs): the file's path. Its card asks
-    /// "Verwerfen" or "Öffnen" and stays `DOWNLOAD_FOR`.
-    pub file: Option<String>,
+    /// A card with two buttons, a no and a yes ("Verwerfen" / "Öffnen",
+    /// "Später" / "Aktualisieren"): what the yes does. It stays `DOWNLOAD_FOR`.
+    pub action: Option<NoticeAction>,
+}
+
+/// What a card's yes button does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoticeAction {
+    /// A finished download (downloads.rs): opens the file at this path.
+    Open(String),
+    /// A newer Nimbus (update.rs): installs this version.
+    Update(String),
 }
 
 impl Notice {
     /// How long its card stands before the island folds.
     pub fn close_time(&self) -> Duration {
-        if self.file.is_some() { DOWNLOAD_FOR } else { NOTICE_FOR }
+        if self.action.is_some() { DOWNLOAD_FOR } else { NOTICE_FOR }
     }
 }
 
@@ -590,6 +599,13 @@ impl Model {
         self.take_notice(notice, now);
     }
 
+    /// A newer Nimbus (update.rs, once after a start): its card as a
+    /// notification's, with "Später" and "Aktualisieren". Never forced: do not
+    /// disturb drops it, the settings window still offers it.
+    pub fn on_update(&mut self, notice: Notice, now: Instant) {
+        self.take_notice(notice, now);
+    }
+
     /// A finished download (main.rs passes only those it is to show): its
     /// card as a notification's, with "Verwerfen" and "Öffnen".
     pub fn on_download(&mut self, notice: Notice, now: Instant) {
@@ -652,16 +668,16 @@ impl Model {
     /// goes, and the island folds unless the pointer is on it. The file to
     /// open, if it was "Öffnen". Nothing in the card's first moment. The file
     /// is never deleted.
-    pub fn end_download(&mut self, open: bool, now: Instant) -> Option<String> {
+    pub fn end_action(&mut self, yes: bool, now: Instant) -> Option<NoticeAction> {
         let shown = self.notice.as_ref()?;
-        if shown.notice.file.is_none() || now.saturating_duration_since(shown.shown_at) < CLICK_GUARD {
+        if shown.notice.action.is_none() || now.saturating_duration_since(shown.shown_at) < CLICK_GUARD {
             return None;
         }
-        let file = self.notice.take().and_then(|shown| shown.notice.file);
+        let action = self.notice.take().and_then(|shown| shown.notice.action);
         if !self.hovered {
             self.fold(now);
         }
-        if open { file } else { None }
+        if yes { action } else { None }
     }
 
     /// The apps that use the microphone and the camera changed. One starting
@@ -2406,7 +2422,7 @@ mod tests {
     }
 
     fn notice(app_id: &str, title: &str) -> Notice {
-        Notice { app_id: app_id.into(), app: "Mail".into(), title: title.into(), body: String::new(), file: None }
+        Notice { app_id: app_id.into(), app: "Mail".into(), title: title.into(), body: String::new(), action: None }
     }
 
     /// Notifications on, from the app "mail".
@@ -2705,7 +2721,7 @@ mod tests {
             app: "Downloads".into(),
             title: name.into(),
             body: "Download fertig".into(),
-            file: Some(format!("C:\\Downloads\\{name}")),
+            action: Some(NoticeAction::Open(format!("C:\\Downloads\\{name}"))),
         }
     }
 
@@ -2744,17 +2760,17 @@ mod tests {
         let now = Instant::now();
         let mut m = Model::new();
         m.on_download(download("a.zip"), now);
-        assert_eq!(m.end_download(true, now + CLICK_GUARD - Duration::from_millis(1)), None);
+        assert_eq!(m.end_action(true, now + CLICK_GUARD - Duration::from_millis(1)), None);
         assert!(m.notice().is_some());
-        assert_eq!(m.end_download(true, now + CLICK_GUARD), Some("C:\\Downloads\\a.zip".into()));
+        assert_eq!(m.end_action(true, now + CLICK_GUARD), Some(NoticeAction::Open("C:\\Downloads\\a.zip".into())));
         assert!(m.notice().is_none());
         assert_eq!(m.view(), View::Compact);
         m.on_download(download("b.zip"), now);
-        assert_eq!(m.end_download(false, now + CLICK_GUARD), None, "Verwerfen opens nothing");
+        assert_eq!(m.end_action(false, now + CLICK_GUARD), None, "Verwerfen opens nothing");
         assert!(m.notice().is_none());
         m.set_notice_filter(true, ["mail".to_string()]);
         m.on_notice(notice("mail", "Anna"), now);
-        assert_eq!(m.end_download(true, now + CLICK_GUARD), None, "a notification has no buttons");
+        assert_eq!(m.end_action(true, now + CLICK_GUARD), None, "a notification has no buttons");
         assert!(m.notice().is_some());
     }
 

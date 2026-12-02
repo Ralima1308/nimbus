@@ -8,7 +8,8 @@
 ; for the folder (an update offers the one installed in) and two options:
 ; start with Windows (on for a new install) and a desktop shortcut (off); an
 ; update offers both as they are. /S installs silently with those defaults, so
-; an update keeps them, and does not start Nimbus. The uninstaller keeps the user's
+; an update keeps them, and does not start Nimbus; /S /RUN starts it once
+; installed (Nimbus' own updater, update.rs). The uninstaller keeps the user's
 ; data: %APPDATA%\Nimbus (settings, note) and %LOCALAPPDATA%\Nimbus (log, the
 ; relay the agents' hooks run).
 
@@ -118,6 +119,16 @@ FunctionEnd
 Function OptionsLeave
   ${NSD_GetState} $AutostartBox $WantAutostart
   ${NSD_GetState} $DesktopBox $WantShortcut
+FunctionEnd
+
+; /RUN: Nimbus starts again once the update is in place (update.rs).
+Function .onInstSuccess
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/RUN" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\nimbus.exe"'
+  ${EndIf}
 FunctionEnd
 
 Section
