@@ -1,6 +1,5 @@
 // The folded island's clock: the local time in 24 hours, or 12 with AM/PM as
-// the settings say, woken once a minute just after it turns (coucou-windows'
-// views/clock.ts tickClock).
+// the settings say, woken once a minute just after it turns.
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 // calling thread's queue, so the shortcuts get a thread of their own with its
 // own message loop: winit owns the island's. New bindings from the settings
 // window reach that thread as a thread message, and it says for each one
-// whether it got it: a shortcut another app holds (Coucou, while it runs) is
+// whether it got it: a shortcut another app holds is
 // not registered, and the settings window shows "Belegt".
 //
 // Esc is held the same way, but only while the island asks for it
@@ -24,9 +24,9 @@ use crate::log;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// The note opens, or closes again (Coucou's Ctrl+Alt+K).
+    /// The note opens, or closes again (Ctrl+Alt+K).
     Note,
-    /// Do not disturb on without an end, or off (Coucou's Ctrl+Alt+F).
+    /// Do not disturb on without an end, or off (Ctrl+Alt+F).
     DoNotDisturb,
     /// The search bar comes up, or goes again (Alt+Space).
     Search,

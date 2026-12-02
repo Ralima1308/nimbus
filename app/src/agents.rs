@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/hooks.rs and src-tauri/src/agents.rs, cut to Claude Code, Codex and Antigravity CLI, the messages in German.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // Putting nimbus-hook into an agent's hook config, and taking it out again
 // (board "Nimbus · Einstellungen"). The settings window shows the exact change,
@@ -195,31 +195,6 @@ impl Agent {
     /// Writes the change the user looked at. Returns the backup taken, if any.
     pub fn write(self, install: bool, fingerprint: &str) -> Result<Option<PathBuf>, String> {
         config_file::apply(&self.edit(&home(), &relay_path(), install), fingerprint)
-    }
-}
-
-/// Coucou runs: with both islands on the hooks, two would answer the same card.
-pub fn coucou_running() -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    };
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
-        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
-        while more && !found {
-            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-            found = String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("coucou.exe");
-            more = Process32NextW(snapshot, &mut entry) != 0;
-        }
-        CloseHandle(snapshot);
-        found
     }
 }
 
@@ -458,10 +433,10 @@ mod tests {
     }
 
     #[test]
-    fn coucous_hooks_are_not_nimbuss() {
-        let coucou = json!({ "hooks": { "Stop": [{ "hooks": [{ "command": "\"C:/x/coucou-hook.exe\" Stop" }] }] } });
-        assert!(!groups_have_ours(&coucou, None));
-        assert_eq!(groups_uninstall(&coucou, None).unwrap(), coucou);
+    fn another_apps_hooks_are_not_nimbuss() {
+        let other = json!({ "hooks": { "Stop": [{ "hooks": [{ "command": "\"C:/x/other-hook.exe\" Stop" }] }] } });
+        assert!(!groups_have_ours(&other, None));
+        assert_eq!(groups_uninstall(&other, None).unwrap(), other);
     }
 
     #[test]

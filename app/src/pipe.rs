@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/pipe.rs, with a callback instead of Tauri's events.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The relay server for nimbus-hook.
 //

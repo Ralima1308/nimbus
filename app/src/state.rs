@@ -1,17 +1,14 @@
 // The island's state, without Slint: what the orb shows and whether the island
-// is hidden, folded or open. The rules follow coucou-windows' src/island/hooks.ts
-// (events per session) and src/island/fsm.ts (hidden, compact, open), cut to
-// what Nimbus has: one orb instead of a pill per agent, no greeting, and hover
-// opens the island all the way. The card waiting for an answer follows
-// hooks.ts (PermissionRequest), island.ts and views.ts (the buttons).
+// is hidden, folded or open: events per session, one orb for all agents, no
+// greeting, and hover opens the island all the way; the card waiting for an
+// answer (PermissionRequest) and its buttons.
 //
 // Time comes in as an `Instant` with every call, so the tests can move the
 // clock. Nothing here starts a timer: `next_deadline` says when `tick` is due,
 // and main.rs arms one single-shot timer for it.
 //
-// Windows notifications (notifications.rs) follow Coucou's
-// src/island/notifications.ts: a card that opens the island and folds by
-// itself, from the apps switched on only, waiting behind Claude's card or the
+// Windows notifications (notifications.rs): a card that opens the island and
+// folds by itself, from the apps switched on only, waiting behind Claude's card or the
 // open note, dropped in do not disturb.
 
 use std::collections::{HashMap, HashSet};
@@ -28,8 +25,7 @@ pub const HIDE_AFTER: Duration = Duration::from_secs(60);
 /// A card comes up under a pointer that was busy with something else: clicks
 /// in this first moment are not meant for it (views.ts CLICK_GUARD_MS).
 pub const CLICK_GUARD: Duration = Duration::from_millis(600);
-/// How long a notification's card stays open (Coucou's notificationCloseInterval,
-/// 3 s by default, the owner's pick in Coucou 0.7.29).
+/// How long a notification's card stays open.
 pub const NOTICE_FOR: Duration = Duration::from_secs(3);
 /// A finished download's card stays longer: it asks "Verwerfen" or "Öffnen"
 /// (the owner, 2026-11-15).
@@ -282,8 +278,8 @@ fn asked_questions(input: &Value) -> Option<Vec<Question>> {
     (!list.is_empty()).then_some(list)
 }
 
-/// What the orb shows. Coucou's thinking counts as working; its question,
-/// approval and rate limit count as waiting.
+/// What the orb shows. Thinking counts as working; a question, an approval
+/// and a rate limit count as waiting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orb {
     Idle,
@@ -380,7 +376,7 @@ pub struct Overview {
     pub older: Vec<String>,
     /// Claude's answer after the turn, until the next prompt.
     pub last: String,
-    /// The other sessions, most urgent first: "Codex · coucou-windows · fertig".
+    /// The other sessions, most urgent first: "Codex · my-project · fertig".
     pub others: Vec<(Orb, String)>,
 }
 
@@ -411,7 +407,7 @@ pub struct Model {
     dnd: Dnd,
     /// When the minutes left of do not disturb drop by one, for the island's count.
     dnd_minute_at: Option<Instant>,
-    /// The note is open: it holds the island open and a card back (Coucou 0.7.40, 0.7.41).
+    /// The note is open: it holds the island open and a card back.
     note_open: bool,
     /// Notifications come up at all ("Benachrichtigungen zeigen"), and from
     /// which apps, by AppUserModelId.
@@ -439,8 +435,7 @@ pub struct Model {
     full_screen: bool,
 }
 
-/// Do not disturb (board "Nimbus · Notiz und Nicht stören", Coucou's
-/// island/dnd.ts): no cards and no reveals; permission requests go straight to
+/// Do not disturb (board "Nimbus · Notiz und Nicht stören"): no cards and no reveals; permission requests go straight to
 /// their terminal. The orb still follows the sessions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dnd {
@@ -481,8 +476,7 @@ fn next_minute(at: Instant, now: Instant) -> Option<Instant> {
 }
 
 impl Model {
-    /// The island starts folded, with no countdown: as in Coucou after its
-    /// greeting, it hides only after the pointer has left it or an event has
+    /// The island starts folded, with no countdown: it hides only after the pointer has left it or an event has
     /// brought it back.
     pub fn new() -> Self {
         Model {
@@ -2139,13 +2133,13 @@ mod tests {
         let now = Instant::now();
         let mut m = Model::new();
         at(&mut m, "calm", "", "SessionStart", json!({}), now);
-        at(&mut m, "coucou-windows", "codex", "PreToolUse", json!({ "tool_name": "Bash" }), now);
-        at(&mut m, "coucou-windows", "codex", "Stop", json!({}), now);
+        at(&mut m, "my-project", "codex", "PreToolUse", json!({ "tool_name": "Bash" }), now);
+        at(&mut m, "my-project", "codex", "Stop", json!({}), now);
         at(&mut m, "nimbus", "", "PreToolUse", json!({ "tool_name": "Bash" }), now);
         let o = m.overview().unwrap();
         assert_eq!(o.project, "nimbus");
         assert_eq!(o.others, vec![
-            (Orb::Finished, "Codex · coucou-windows · fertig".to_string()),
+            (Orb::Finished, "Codex · my-project · fertig".to_string()),
             (Orb::Idle, "Claude Code · calm · ruhig".to_string()),
         ]);
     }

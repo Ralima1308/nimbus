@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/log.rs, with its own folder and the local time read here.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // A small append-only log at %LOCALAPPDATA%\Nimbus\nimbus.log. Nothing leaves
 // the machine.

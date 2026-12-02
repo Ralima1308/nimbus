@@ -1,1 +1,3 @@
 /target
+# Developer notes live outside the repository (owner's Nextcloud); each machine keeps a local pointer.
+/CLAUDE.md

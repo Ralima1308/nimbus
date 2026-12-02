@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src/views/songtitle.ts (the slide), src/views/clock.ts (turnOrder and the digits' roll) and src/core/spotify.ts (stepSong), with the keyframes worked out here for a timer instead of the browser's animations.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The folded island's middle: the clock, the session's line, the song or do
 // not disturb's moon, and how a change there moves (the design pass of

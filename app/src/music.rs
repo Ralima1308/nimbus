@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/spotify.rs, cut to the title, the artist, the cover and three buttons, with a callback instead of Tauri's events.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // Spotify, read from the system media controls (the overlay the media keys
 // show): Spotify for Windows publishes what it plays there, and Windows hands

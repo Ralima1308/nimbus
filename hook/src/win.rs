@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): hook/src/win.rs, rewritten with windows-sys and without the ancestors.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 //! The little bit of Win32 the relay needs: who we are, and who is on the other
 //! end of the pipe.

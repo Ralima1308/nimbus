@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): hook/src/reply.rs, trimmed to Claude Code, Codex and Antigravity CLI.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 //! What the relay prints back to the agent: the only place that knows each
 //! agent's stdout contract.

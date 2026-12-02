@@ -693,14 +693,13 @@ fn diff_lines(diff: &str) -> ModelRc<DiffLine> {
     ModelRc::new(VecModel::from(lines))
 }
 
-/// The agents' rows and whether Coucou still runs, on the settings window.
+/// The agents' rows on the settings window.
 fn show_agents(window: &SettingsWindow) {
     let rows: Vec<AgentRow> = agents::ALL
         .iter()
         .map(|a| AgentRow { name: a.name().into(), found: a.found(), installed: a.installed() })
         .collect();
     window.set_agents(ModelRc::new(VecModel::from(rows)));
-    window.set_coucou_running(agents::coucou_running());
 }
 
 /// The model hears which apps' notifications come up, as the settings have them.

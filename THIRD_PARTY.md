@@ -1,26 +1,13 @@
 # Third-party code
 
-Nimbus takes some code from coucou-windows (github.com/Ralima1308/coucou-windows),
-the Windows build of Coucou by Louis Raillé, under the MIT licence below. Only
-code comes in: none of Coucou's names, its character, its icon or its sounds.
-Each file taken over says so in its first line.
+Parts of Nimbus are derived from coucou-windows by Louis Raillé, under the
+MIT licence below. The Rust files among them say so in their first line:
 
-| Nimbus | Taken from coucou-windows | What changed |
-|---|---|---|
-| `hook/src/main.rs` | `hook/src/main.rs` | Claude Code, Codex and Antigravity CLI only; no status line, no terminal context, no ancestors |
-| `hook/src/reply.rs` | `hook/src/reply.rs` | Claude Code, Codex and Antigravity CLI only |
-| `hook/src/normalize.rs` | `hook/src/normalize.rs` | Antigravity CLI's events, tool, session and folder only |
-| `hook/src/win.rs` | `hook/src/win.rs` | rewritten with `windows-sys`; no ancestors |
-| `app/src/pipe.rs` | `src-tauri/src/pipe.rs` | a callback instead of Tauri's events; no session window, no recap; its own SID lookup with `windows-sys` |
-| `app/src/log.rs` | `src-tauri/src/log.rs` | its own folder; the local time read here |
-| `app/src/middle.rs` | `src/views/songtitle.ts`, `src/views/clock.ts`, `src/core/spotify.ts` (stepSong) | the keyframes as functions of time for a timer instead of the browser's animations; a song known by its title and artist, an ad by its missing artist; content leaving starts from where it stood |
-| `app/src/config_file.rs` | `src-tauri/src/config_file.rs` | JSON edits of one file only; the messages in German |
-| `app/src/agents.rs` | `src-tauri/src/hooks.rs`, `src-tauri/src/agents.rs` | Claude Code, Codex and Antigravity CLI only; no status line; `nimbus` as Antigravity's group; "Nicht gefunden" from the agent's folder |
-| `app/src/note.rs` | `src-tauri/src/note.rs` | its own folder; the write beside the file and the rename done here (Coucou's `config_file::replace`, without its link handling) |
-| `app/identity/package/AppxManifest.xml`, `app/nimbus.exe.manifest` | `src-tauri/identity/package/AppxManifest.xml`, `src-tauri/coucou.exe.manifest` | Nimbus's names and publisher (CN=Nimbus), its own logo; the exe manifest has no Common Controls, a Windows 10 compatibility entry instead |
-| `app/src/notifications.rs` | `src-tauri/src/notifications.rs`, `src/core/notifications.ts` (appRows) | one thread taking commands (listen, ask, a new notification) instead of a generation counter; a callback instead of Tauri's events; the logos decoded into pixels with `image` (96 px) instead of data URLs; no colour wash |
-| `app/src/music.rs` | `src-tauri/src/spotify.rs` | the title, the artist, the cover and three buttons only (no position, shuffle, repeat or "open"); always on; a callback instead of Tauri's events; the cover decoded with `image` |
-| `app/src/motion.rs` (`Tracked`, `Shape`, `bezier`) | `src/core/anim.ts` (`Spring`, `Tracked`, `cubicBezier`, `closeCurve`), `src/island/island.ts` (`animateGeometry`) | in Rust; six values at once; growing and shrinking told apart per value instead of by the island's mode; the orb's spring as Mochi's |
+- `hook/src/main.rs`, `hook/src/reply.rs`, `hook/src/normalize.rs`, `hook/src/win.rs`
+- `app/src/pipe.rs`, `app/src/log.rs`, `app/src/middle.rs`, `app/src/config_file.rs`,
+  `app/src/agents.rs`, `app/src/note.rs`, `app/src/notifications.rs`, `app/src/music.rs`,
+  `app/src/motion.rs`
+- `app/identity/package/AppxManifest.xml`, `app/nimbus.exe.manifest`
 
 ## Inter
 

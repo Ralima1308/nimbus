@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src/core/anim.ts (`Spring`, `Tracked`, `cubicBezier`, `closeCurve`) and src/island/island.ts (`animateGeometry`), as `bezier`, `Tracked` and `Shape`.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The island's motion that can be decided without a window (the design pass
 // of 2026-11-04): which change of the orb ticks its ring, how the card place
@@ -32,17 +32,17 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
     at(y1, y2, (lo + hi) / 2.0)
 }
 
-/// Coucou's spring for what grows, SwiftUI's `.spring(response: 0.5,
+/// The spring for what grows, SwiftUI's `.spring(response: 0.5,
 /// dampingFraction: 0.72)` as the macOS app has it: a little past its place
 /// after about 360 ms (3.8 %), at rest to a tenth of a pixel after about 0.95 s.
 const RESPONSE: f32 = 0.5;
 const DAMPING: f32 = 0.72;
-/// Coucou's curve for what shrinks: 340 ms, no overshoot.
+/// The curve for what shrinks: 340 ms, no overshoot.
 const CLOSE_MS: f32 = 340.0;
 const CLOSE: [f32; 4] = [0.45, 0.0, 0.2, 1.0];
 
-/// One value of the island's shape on its way to its target, by Coucou's
-/// spring or its close curve.
+/// One value of the island's shape on its way to its target, by the
+/// spring or the close curve.
 #[derive(Clone, Copy, Debug)]
 struct Tracked {
     value: f32,
@@ -98,8 +98,8 @@ impl Tracked {
             self.value += self.velocity * h;
         }
         // At rest within a tenth of a pixel and a pixel a second: nothing on
-        // screen moves after that (Coucou waits for 0.01 px and 0.05 px/s,
-        // about 20 frames more of the island drawn again).
+        // screen moves after that (0.01 px and 0.05 px/s would cost about 20
+        // frames more of the island drawn again).
         if (self.target - self.value).abs() < 0.1 && self.velocity.abs() < 1.0 {
             self.value = self.target;
             self.velocity = 0.0;
@@ -108,7 +108,7 @@ impl Tracked {
     }
 }
 
-/// The island's shape as Coucou's island opens and folds: the island's width,
+/// The island's shape as it opens and folds: the island's width,
 /// height and corner radius, then the orb's x, y and width, in px.
 pub struct Shape {
     values: [Tracked; 6],
@@ -123,7 +123,7 @@ impl Shape {
 
     /// Heads for `to`. The island's width, height and corners spring where
     /// they grow and run the close curve where they shrink; the orb springs
-    /// either way, as Coucou's Mochi does. False when every target was there
+    /// either way. False when every target was there
     /// already.
     pub fn aim(&mut self, to: [f32; 6], now: Instant) -> bool {
         if !self.values.iter().any(|v| v.moving) {
@@ -173,7 +173,7 @@ impl Shape {
     }
 }
 
-/// One length that grows on Coucou's spring and shrinks on its close
+/// One length that grows on the spring and shrinks on the close
 /// curve, as the island does: the search bar's list of hits.
 pub struct Grow {
     value: Tracked,
@@ -470,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_springs_as_coucous_island() {
+    fn opening_springs_and_folding_runs_the_close_curve() {
         let frames = run(FOLDED, OPEN);
         // 96 ms and 208 ms in: SwiftUI's spring (0.5 s, 0.72) is at 40 % and 88 %.
         assert!((progress(&frames[5], 0) - 0.40).abs() < 0.03, "{}", progress(&frames[5], 0));

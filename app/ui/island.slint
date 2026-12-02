@@ -1,6 +1,6 @@
 // The island at the top of the screen and its orb.
 
-// Inter, as on every mockup (and in Coucou), shipped inside the exe: build.rs
+// Inter, as on every mockup, shipped inside the exe: build.rs
 // embeds the files. SIL Open Font License 1.1, fonts/Inter-LICENSE.txt.
 import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-Medium.ttf";
@@ -862,7 +862,7 @@ export component Island inherits Window {
     out property <length> card-h: card-spot.height;
 
     // A question card grows by its text's second line and by each further row
-    // of answers (Coucou's QUESTION_PICKER_H: room for two rows of them).
+    // of answers (room for two rows of them).
     // Do not disturb's picker grows the same way when its four choices need
     // a second row (a narrower card place, beside Spotify's panel).
     property <length> ask-extra: root.card == CardKind.question
@@ -933,10 +933,9 @@ export component Island inherits Window {
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
     out property <length> open-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
 
-    // Opening and folding as Coucou's island: the island's size and corners
-    // and the orb head for these, and main.rs moves them there frame by frame
-    // (motion::Shape): what grows follows Coucou's spring, what shrinks its
-    // 340 ms curve, and the orb springs either way. Slint has no springs.
+    // Opening and folding: the island's size and corners and the orb head
+    // for these, and main.rs moves them there frame by frame (motion::Shape):
+    // what grows follows a spring, what shrinks a 340 ms curve, and the orb springs either way. Slint has no springs.
     // Folded 36 px tall (32 until 2026-11-19), 48 px wider while music plays.
     out property <length> island-w-to: root.open ? root.open-w : root.music-wide ? 336px : 288px;
     out property <length> island-h-to: root.open ? root.open-h : 36px;
@@ -970,8 +969,7 @@ export component Island inherits Window {
     out property <bool> orb-hidden: root.open && (root.note-open || root.card == CardKind.notice
         || (root.dnd-shown && root.card == CardKind.none));
     changed orb-hidden => { root.shape-moved(); }
-    // The open content fades in and out with the island, as Coucou's
-    // (#content, 200 ms). Opening, it waits 120 ms for the island to grow
+    // The open content fades in and out with the island (200 ms). Opening, it waits 120 ms for the island to grow
     // nearly as wide as the cards, so none shows cut at the island's side.
     // Each part also has its own `kept` on the same curve (`fade`), so one
     // that comes up while the island folds (the overview in place of a
@@ -1032,7 +1030,7 @@ export component Island inherits Window {
             height: 36px;
             clip: true;
             opacity: root.open ? 0 : 1;
-            // As Coucou's clock and song title: opening, it fades out in
+            // The clock and song title: opening, it fades out in
             // 225 ms; folding, it comes back after 250 ms (at once without
             // motion effects, when the open content goes at once), over 325 ms.
             animate opacity {
@@ -2204,9 +2202,8 @@ export component SettingsWindow inherits Window {
     callback drag();
     callback close-window();
 
-    // The agents: their rows, whether Coucou still runs, and a line after a write.
+    // The agents: their rows and a line after a write.
     in property <[AgentRow]> agents;
-    in property <bool> coucou-running;
     in property <string> agents-note;
     callback agent-preview(int, bool);
     // The change "Einrichten" or "Entfernen" would make, before anything is written.
@@ -2337,21 +2334,6 @@ export component SettingsWindow inherits Window {
                 font-size: 12px;
                 font-weight: 600;
                 letter-spacing: 1.2px;
-            }
-            if root.coucou-running : Rectangle {
-                height: 40px;
-                border-radius: 10px;
-                background: #2a2210;
-                Text {
-                    x: 14px;
-                    width: parent.width - 28px;
-                    height: parent.height;
-                    vertical-alignment: center;
-                    text: "Coucou läuft noch. Pausiere es, sonst antworten zwei Inseln.";
-                    color: #fbc06a;
-                    font-size: 13px;
-                    overflow: elide;
-                }
             }
             Rectangle {
                 border-radius: 10px;

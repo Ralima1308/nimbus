@@ -1,4 +1,4 @@
-// Taken from coucou-windows (MIT, © 2026 Louis Raillé): src-tauri/src/notifications.rs and src/core/notifications.ts (appRows), with one thread taking commands, a callback instead of Tauri's events, and the logos decoded into pixels.
+// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // Windows notifications, for the island's notification card (state.rs).
 //
