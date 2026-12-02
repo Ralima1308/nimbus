@@ -1,4 +1,4 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
+// Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // Spotify, read from the system media controls (the overlay the media keys
 // show): Spotify for Windows publishes what it plays there, and Windows hands

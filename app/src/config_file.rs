@@ -1,4 +1,4 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
+// Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The one careful way Nimbus changes a file that belongs to somebody else: an
 // agent's hook config (Claude Code's settings.json, Codex's and Antigravity's

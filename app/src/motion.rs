@@ -1,4 +1,4 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
+// Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The island's motion that can be decided without a window (the design pass
 // of 2026-11-04): which change of the orb ticks its ring, how the card place

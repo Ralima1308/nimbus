@@ -1,13 +1,11 @@
 # Third-party code
 
-Parts of Nimbus are derived from coucou-windows by Louis Raillé, under the
-MIT licence below. The Rust files among them say so in their first line:
+Parts of Nimbus are derived from Coucou by Louis Raillé, under the
+MIT licence below. Each of these files says so in its first line:
 
 - `hook/src/main.rs`, `hook/src/reply.rs`, `hook/src/normalize.rs`, `hook/src/win.rs`
-- `app/src/pipe.rs`, `app/src/log.rs`, `app/src/middle.rs`, `app/src/config_file.rs`,
-  `app/src/agents.rs`, `app/src/note.rs`, `app/src/notifications.rs`, `app/src/music.rs`,
-  `app/src/motion.rs`
-- `app/identity/package/AppxManifest.xml`, `app/nimbus.exe.manifest`
+- `app/src/pipe.rs`, `app/src/log.rs`, `app/src/config_file.rs`, `app/src/agents.rs`,
+  `app/src/music.rs`, `app/src/motion.rs`
 
 ## Inter
 

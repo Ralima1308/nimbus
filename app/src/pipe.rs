@@ -1,4 +1,4 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
+// Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // The relay server for nimbus-hook.
 //

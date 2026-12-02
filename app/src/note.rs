@@ -1,5 +1,3 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
-
 // The island's note: one free text, typed in quickly and deleted later, kept in
 // %APPDATA%\Nimbus\note.txt. On this machine only, on purpose: notes from the
 // work laptop must not travel anywhere else.

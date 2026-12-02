@@ -1,5 +1,3 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
-
 // The folded island's middle: the clock, the session's line, the song or do
 // not disturb's moon, and how a change there moves (the design pass of
 // 2026-11-04). Another kind of content or another song slides in, the

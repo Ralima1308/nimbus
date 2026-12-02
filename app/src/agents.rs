@@ -1,4 +1,4 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
+// Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
 // Putting nimbus-hook into an agent's hook config, and taking it out again
 // (board "Nimbus · Einstellungen"). The settings window shows the exact change,

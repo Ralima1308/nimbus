@@ -1,5 +1,3 @@
-// Portions derived from coucou-windows (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
-
 // Windows notifications, for the island's notification card (state.rs).
 //
 // Windows tells an app of a new notification (UserNotificationListener's
