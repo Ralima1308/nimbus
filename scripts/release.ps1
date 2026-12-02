@@ -1,5 +1,5 @@
 # Builds Nimbus and its installer and puts the installer into a GitHub release
-# of the private repository Ralima1308/nimbus: v<version>, the version of
+# of the repository Ralima1308/nimbus: v<version>, the version of
 # app\Cargo.toml. Run it on main, clean and equal to origin/main, after the
 # version was raised in a PR:
 #
@@ -30,9 +30,6 @@ git fetch --quiet origin main
 if ($LASTEXITCODE -ne 0) { Stop-Release "git fetch origin main failed" }
 $head = git rev-parse HEAD
 if ($head -ne (git rev-parse origin/main)) { Stop-Release "main is not equal to origin/main" }
-
-$private = gh repo view $repo --json isPrivate --jq .isPrivate
-if ($private -ne "true") { Stop-Release "$repo is not private (isPrivate: $private)" }
 
 $version = (Select-String -Path (Join-Path $root "app\Cargo.toml") -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $tag = "v$version"
