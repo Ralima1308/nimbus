@@ -245,7 +245,7 @@ fn read(n: &UserNotification) -> Option<(Notice, AppDisplayInfo)> {
         return None;
     }
     let app = display.DisplayName().map(|s| s.to_string()).unwrap_or_default();
-    Some((Notice { app_id, app, title, body, file: None }, display))
+    Some((Notice { app_id, app, title, body, action: None }, display))
 }
 
 /// An image file's pixels, scaled down to `LOGO_SIZE`.

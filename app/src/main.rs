@@ -59,6 +59,7 @@ mod search;
 mod settings;
 mod state;
 mod tray;
+mod update;
 
 slint::include_modules!();
 
@@ -88,6 +89,10 @@ thread_local! {
     static TAKEN: Cell<[bool; 3]> = const { Cell::new([false; 3]) };
     /// The settings window, made once and shown from the tray.
     static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
+    /// Updates as the settings window shows them (update.rs): where the
+    /// check stands, and the newer release once one is known.
+    static UPDATE: RefCell<UpdateState> = const { RefCell::new(UpdateState::Idle) };
+    static UPDATE_RELEASE: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     /// The change the settings window shows: for which agent, installing or
     /// removing, and the fingerprint it was computed from.
     static PREVIEW: RefCell<Option<(agents::Agent, bool, String)>> = const { RefCell::new(None) };
@@ -267,6 +272,114 @@ fn on_notice(ui: &Island, notice: state::Notice, logo: Option<notifications::Log
     });
 }
 
+/// Where an update check or install stands, for the settings window.
+#[derive(Clone, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Current,
+    Available,
+    Installing,
+    Failed(String),
+}
+
+/// The settings window's update row as `UPDATE` has it.
+fn show_update(window: &SettingsWindow) {
+    let (state, error) = match UPDATE.with_borrow(|u| u.clone()) {
+        UpdateState::Idle => (0, String::new()),
+        UpdateState::Checking => (1, String::new()),
+        UpdateState::Current => (2, String::new()),
+        UpdateState::Available => (3, String::new()),
+        UpdateState::Installing => (4, String::new()),
+        UpdateState::Failed(e) => (5, e),
+    };
+    window.set_update_state(state);
+    window.set_update_error(error.into());
+    let version = UPDATE_RELEASE.with_borrow(|r| r.as_ref().map(|r| r.version.clone()).unwrap_or_default());
+    window.set_update_version(version.into());
+}
+
+fn set_update(state: UpdateState) {
+    UPDATE.set(state);
+    with_settings_window(show_update);
+}
+
+/// The logo of Nimbus' own cards (an update), from the package's logo.
+fn own_logo() -> Option<Image> {
+    let png = include_bytes!("../identity/external/Assets/logo.targetsize-96_altform-unplated.png");
+    let rgba = image::load_from_memory(png).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h)))
+}
+
+/// Asks GitHub for a newer Nimbus on a thread of its own. After a start
+/// (`offer`) a newer one comes up as a card with "Später" and "Aktualisieren";
+/// from the settings window's button only the window shows it. The button
+/// says "Suche ..." at once.
+fn check_updates(ui: &Island, offer: bool) {
+    if matches!(UPDATE.with_borrow(|u| u.clone()), UpdateState::Checking | UpdateState::Installing) {
+        return;
+    }
+    set_update(UpdateState::Checking);
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("nimbus-update".into()).spawn(move || {
+        let found = update::check();
+        let _ = weak.upgrade_in_event_loop(move |ui| match found {
+            Ok(Some(release)) => {
+                log::line(format!("update: {} is out (this is {})", release.version, update::current()));
+                let version = release.version.clone();
+                UPDATE_RELEASE.set(Some(release));
+                set_update(UpdateState::Available);
+                if offer {
+                    let app_id = "nimbus:update".to_string();
+                    if let Some(logo) = own_logo() {
+                        LOGOS.with_borrow_mut(|l| l.insert(app_id.clone(), logo));
+                    }
+                    let notice = state::Notice {
+                        app_id,
+                        app: "Nimbus".into(),
+                        title: format!("Nimbus {version} ist da"),
+                        body: format!("Installiert ist {}", update::current()),
+                        action: Some(state::NoticeAction::Update(version)),
+                    };
+                    act(&ui, |m, now| {
+                        m.on_update(notice, now);
+                        vec![]
+                    });
+                }
+            }
+            Ok(None) => {
+                log::line(format!("update: {} is the newest", update::current()));
+                set_update(UpdateState::Current);
+            }
+            Err(err) => {
+                log::line(format!("update: check failed: {err}"));
+                set_update(UpdateState::Failed("Keine Verbindung zu GitHub".into()));
+            }
+        });
+    });
+}
+
+/// Fetches the newer release's installer and starts it; it stops this Nimbus
+/// and starts the new one. The settings window says "Wird geladen ..." at once.
+fn install_update(ui: &Island) {
+    let Some(release) = UPDATE_RELEASE.with_borrow(|r| r.clone()) else { return };
+    if UPDATE.with_borrow(|u| *u == UpdateState::Installing) {
+        return;
+    }
+    set_update(UpdateState::Installing);
+    log::line(format!("update: installing {}", release.version));
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("nimbus-update".into()).spawn(move || {
+        if let Err(err) = update::install(&release) {
+            log::line(format!("update: install failed: {err}"));
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                set_update(UpdateState::Failed("Update fehlgeschlagen".into()));
+            });
+        }
+    });
+}
+
 /// A finished download, from downloads.rs' thread, with its file's icon.
 fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(Vec<u8>, u32)>) {
     if !CONFIG.with_borrow(|c| c.show_downloads) {
@@ -287,7 +400,7 @@ fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(V
         app: "Downloads".into(),
         title: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         body: format!("Download fertig · {}", downloads::size_text(size)),
-        file: Some(file),
+        action: Some(state::NoticeAction::Open(file)),
     };
     act(ui, |m, now| {
         m.on_download(notice, now);
@@ -506,6 +619,20 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                 window.set_show_downloads(c.show_downloads);
             });
             show_shortcuts(&window);
+            window.set_app_version(update::current().into());
+            show_update(&window);
+            let weak = island.as_weak();
+            window.on_update_check(move || {
+                if let Some(ui) = weak.upgrade() {
+                    check_updates(&ui, false);
+                }
+            });
+            let weak = island.as_weak();
+            window.on_update_install(move || {
+                if let Some(ui) = weak.upgrade() {
+                    install_update(&ui);
+                }
+            });
             window.on_agent_preview(|index, install| {
                 let Some(&agent) = agents::ALL.get(index as usize) else { return };
                 let title = format!("{} {}", agent.name(), if install { "einrichten" } else { "entfernen" });
@@ -1342,7 +1469,14 @@ fn show_notice(ui: &Island, shown: Option<&state::ShownNotice>) {
     ui.set_notice_more(if shown.more > 0 { format!("+{}", shown.more) } else { String::new() }.into());
     ui.set_notice_title(n.title.as_str().into());
     ui.set_notice_body(n.body.as_str().into());
-    ui.set_notice_file(n.file.is_some());
+    let (no, yes) = match &n.action {
+        Some(state::NoticeAction::Open(_)) => ("Verwerfen", "Öffnen"),
+        Some(state::NoticeAction::Update(_)) => ("Später", "Aktualisieren"),
+        None => ("", ""),
+    };
+    ui.set_notice_file(n.action.is_some());
+    ui.set_notice_no(no.into());
+    ui.set_notice_yes(yes.into());
 }
 
 /// The card's lines and answers, as the cards board on the mockup canvas has
@@ -1440,12 +1574,16 @@ fn wire_card(ui: &Island) {
         let weak = ui.as_weak();
         let button = move || {
             let Some(ui) = weak.upgrade() else { return };
-            let file = MODEL.with_borrow_mut(|m| m.end_download(open, Instant::now()));
+            let action = MODEL.with_borrow_mut(|m| m.end_action(open, Instant::now()));
             apply(&ui);
-            if let Some(file) = file {
-                if !apps::open(&file) {
-                    log::line(format!("downloads: could not open {file}"));
+            match action {
+                Some(state::NoticeAction::Open(file)) => {
+                    if !apps::open(&file) {
+                        log::line(format!("downloads: could not open {file}"));
+                    }
                 }
+                Some(state::NoticeAction::Update(_)) => install_update(&ui),
+                None => {}
             }
         };
         if open { ui.on_notice_open(button) } else { ui.on_notice_discard(button) }
@@ -1812,6 +1950,15 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
+
+    // Once a little after the start: a newer Nimbus? Not at once, so the
+    // start stays quick and the network is up after a log-in.
+    let weak_update = island.as_weak();
+    Timer::single_shot(Duration::from_secs(10), move || {
+        if let Some(ui) = weak_update.upgrade() {
+            check_updates(&ui, true);
+        }
+    });
 
     // Each event goes from the pipe's thread to the UI thread.
     let weak = island.as_weak();
