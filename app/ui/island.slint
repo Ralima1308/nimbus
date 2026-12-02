@@ -2342,6 +2342,60 @@ export component SettingsWindow inherits Window {
             alignment: start;
 
             Text {
+                text: "UPDATES";
+                color: #8e939c;
+                font-size: 12px;
+                font-weight: 600;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: #1a1c20;
+                VerticalLayout {
+                    SettingRow {
+                        label: "Nimbus " + root.app-version;
+                        last: true;
+                        // What the last check said, left of the button.
+                        HorizontalLayout {
+                            width: self.preferred-width;
+                            x: parent.width - self.width - 12px;
+                            y: (parent.height - 28px) / 2;
+                            height: 28px;
+                            spacing: 10px;
+                            if root.update-state != 0 : Text {
+                                vertical-alignment: center;
+                                text: root.update-state == 1 ? "Suche ..."
+                                    : root.update-state == 2 ? "Aktuell"
+                                    : root.update-state == 3 ? root.update-version + " verfügbar"
+                                    : root.update-state == 4 ? "Wird geladen ..."
+                                    : root.update-error;
+                                color: root.update-state == 2 ? #86efac
+                                    : root.update-state == 5 ? #ff8a84 : #9398a1;
+                                font-size: 12px;
+                            }
+                            if root.update-state == 3 : Pill {
+                                text: "Aktualisieren";
+                                fill: #3b9eff;
+                                ink: #0b0c0e;
+                                strong: true;
+                                size: 12px;
+                                clicked => { root.update-install(); }
+                            }
+                            if root.update-state != 3 && root.update-state != 4 : Pill {
+                                text: "Nach Updates suchen";
+                                fill: #26292f;
+                                ink: #c9ccd2;
+                                size: 12px;
+                                enabled: root.update-state != 1;
+                                clicked => { root.update-check(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 14px; }
+            Text {
                 text: "AGENTEN";
                 color: #8e939c;
                 font-size: 12px;
@@ -2617,59 +2671,6 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            Rectangle { height: 14px; }
-            Text {
-                text: "UPDATES";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    SettingRow {
-                        label: "Nimbus " + root.app-version;
-                        last: true;
-                        // What the last check said, left of the button.
-                        HorizontalLayout {
-                            width: self.preferred-width;
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - 28px) / 2;
-                            height: 28px;
-                            spacing: 10px;
-                            if root.update-state != 0 : Text {
-                                vertical-alignment: center;
-                                text: root.update-state == 1 ? "Suche ..."
-                                    : root.update-state == 2 ? "Aktuell"
-                                    : root.update-state == 3 ? root.update-version + " verfügbar"
-                                    : root.update-state == 4 ? "Wird geladen ..."
-                                    : root.update-error;
-                                color: root.update-state == 2 ? #86efac
-                                    : root.update-state == 5 ? #ff8a84 : #9398a1;
-                                font-size: 12px;
-                            }
-                            if root.update-state == 3 : Pill {
-                                text: "Aktualisieren";
-                                fill: #3b9eff;
-                                ink: #0b0c0e;
-                                strong: true;
-                                size: 12px;
-                                clicked => { root.update-install(); }
-                            }
-                            if root.update-state != 3 && root.update-state != 4 : Pill {
-                                text: "Nach Updates suchen";
-                                fill: #26292f;
-                                ink: #c9ccd2;
-                                size: 12px;
-                                enabled: root.update-state != 1;
-                                clicked => { root.update-check(); }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
     // Where the page stands, while it scrolls.
