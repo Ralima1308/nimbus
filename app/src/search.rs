@@ -356,7 +356,7 @@ fn window(island: &Island) -> Option<SearchWindow> {
 }
 
 /// Just behind the island, both on top of every other window.
-fn behind_island() {
+pub fn behind_island() {
     let (bar, island) = (WINDOW_HWND.get() as HWND, crate::HWND.get() as HWND);
     if !bar.is_null() && !island.is_null() {
         unsafe { SetWindowPos(bar, island, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
