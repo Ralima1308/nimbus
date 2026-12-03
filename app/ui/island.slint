@@ -823,6 +823,8 @@ export component Island inherits Window {
     in property <bool> note-readonly;
     callback note-toggle();
     callback settings-open();
+    // A newer Nimbus is out (update.rs): a dot on the gear.
+    in property <bool> update-ready;
     callback note-edited();
 
     // The motion of the design pass of 2026-11-04, as motion.rs decides it.
@@ -1512,6 +1514,24 @@ export component Island inherits Window {
                 height: 15px;
                 ink: #c9ccd2;
                 hole: parent.background;
+            }
+            // A newer Nimbus waits (update.rs): a small blue dot at the gear's
+            // top right, ringed in the island's black, until it is installed
+            // (the owner, 2026-12-03: the start's card is easy to miss). It
+            // fades and grows in, as everything on the island.
+            Rectangle {
+                property <float> shown: root.update-ready ? 1 : 0;
+                animate shown { duration: 240ms; easing: ease-out; }
+                visible: self.shown > 0;
+                width: 9px * (0.6 + 0.4 * self.shown);
+                height: self.width;
+                x: parent.width - 7px - self.width / 2;
+                y: 2px - self.height / 2 + 3px;
+                border-radius: self.width / 2;
+                background: #3b9eff;
+                border-width: 1.5px;
+                border-color: #000000;
+                opacity: self.shown;
             }
         }
 
