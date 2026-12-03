@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "embed-resource",
  "i-slint-renderer-skia",

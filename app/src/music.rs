@@ -283,6 +283,35 @@ fn cover(props: &MediaProperties) -> Option<Cover> {
     Some(Cover { rgba, size: COVER_SIZE, tint })
 }
 
+/// Spotify's main window: a visible top-level window of Spotify.exe (both
+/// installs run that file) with a title, not owned by another. Minimised
+/// counts; closed to the tray it is hidden and there is none.
+pub fn spotify_window() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() || GetWindowTextLengthW(hwnd) == 0 {
+                return 1;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let spotify = crate::capture::exe_path(pid)
+                .is_some_and(|path| path.rsplit('\\').next().is_some_and(|f| f.eq_ignore_ascii_case("spotify.exe")));
+            if spotify {
+                *(found as *mut HWND) = hwnd;
+                return 0;
+            }
+            1
+        }
+    }
+    let mut found: HWND = std::ptr::null_mut();
+    unsafe { EnumWindows(Some(each), &mut found as *mut HWND as LPARAM) };
+    found
+}
+
 /// One of the bar's buttons, on a thread of its own: the request waits on Windows.
 pub fn control(action: Action) {
     let _ = std::thread::Builder::new().name("nimbus-music-control".into()).spawn(move || {
@@ -331,6 +360,17 @@ mod tests {
         // Never past the end, never before the word.
         assert_eq!(t.now(true, at + Duration::from_secs(500)), Duration::from_secs(200));
         assert_eq!(t.now(true, at - Duration::from_secs(1)), Duration::from_secs(60));
+    }
+
+    /// Run by hand with Spotify open: `cargo test -p nimbus -- --ignored live_spotify`.
+    #[test]
+    #[ignore]
+    fn live_spotify_window() {
+        let hwnd = spotify_window();
+        let mut title = [0u16; 256];
+        let len = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, title.as_mut_ptr(), 256) };
+        println!("spotify window {hwnd:?}: {}", String::from_utf16_lossy(&title[..len.max(0) as usize]));
+        assert!(!hwnd.is_null());
     }
 
     #[test]

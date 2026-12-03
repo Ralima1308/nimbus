@@ -500,8 +500,8 @@ fn sync_note(ui: &Island) {
     ui.set_note_open(open);
 }
 
-/// A window of Nimbus' comes to the front with the keyboard: the island for
-/// the note, the settings window from the gear. Windows may refuse a plain
+/// A window comes to the front with the keyboard: the island for the note,
+/// the settings window from the gear, Spotify from the cover. Windows may refuse a plain
 /// SetForegroundWindow (the owner, 2026-12-01: note opened by mouse, pointer
 /// off the island, Esc, Ctrl+Alt+K: the note had no focus; the settings
 /// opened from the island stayed behind); then it borrows the input of the
@@ -531,6 +531,29 @@ fn take_keyboard(island: windows_sys::Win32::Foundation::HWND, what: &str) {
             format!("{what}: Windows did not hand it the keyboard")
         });
     }
+}
+
+/// A click on the cover: Spotify comes to the front with the keyboard, its
+/// window restored if minimised. Closed to the tray, it has no window to
+/// show; the "spotify:" link brings it up then, as from the Start menu.
+fn show_spotify() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ASFW_ANY, AllowSetForegroundWindow, IsIconic, SW_RESTORE, ShowWindow,
+    };
+    let window = music::spotify_window();
+    if window.is_null() {
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        if !apps::open("spotify:") {
+            log::line("music: could not open Spotify");
+        }
+        return;
+    }
+    unsafe {
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+        }
+    }
+    take_keyboard(window, "spotify");
 }
 
 /// The island's extended style: a tool window, so never in the taskbar or
@@ -1864,6 +1887,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     island.on_next(|| music::control(music::Action::Next));
+    island.on_show_player(show_spotify);
     // A jump in the track: the bar stands there at once, Spotify follows.
     island.on_seek({
         let weak = island.as_weak();
@@ -2010,6 +2034,9 @@ fn main() -> Result<(), slint::PlatformError> {
             // Whether the island is the window in front: asked only while the
             // note has the keyboard, the one time it counts.
             let ours = NOTE_KEYS.get() && unsafe { GetForegroundWindow() } as isize == HWND.get();
+            if ui.get_note_active() != ours {
+                ui.set_note_active(ours);
+            }
             // Esc steps back (step_back): over the open island, or in the
             // note while it has the keyboard. The island holds the key then
             // (hotkeys.rs), so it goes to the island alone; the island has
