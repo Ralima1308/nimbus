@@ -486,6 +486,30 @@ component HeaderButton inherits Pressable {
 // colour, back and forward two triangles; a soft disc only under the
 // pointer and while pressed. Play stands 1 px right of the middle, where it
 // looks centred.
+// The song's cover; a click brings Spotify to the front (the owner,
+// 2026-12-03). It gives under the finger as the buttons do and dims a little,
+// at once, whatever Windows then takes.
+component SongCover inherits Pressable {
+    in property <image> source;
+    callback clicked;
+    border-radius: 2px;
+    clip: true;
+    background: #26292f;
+    down: touch.pressed;
+    press-scale: 0.92;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: ImageFit.cover;
+        opacity: root.down ? 0.7 : 1;
+        animate opacity { duration: 120ms; }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 component MediaButton inherits Pressable {
     in property <int> kind;
     callback clicked;
@@ -794,6 +818,8 @@ export component Island inherits Window {
     callback previous();
     callback play-pause();
     callback next();
+    // A click on the cover: Spotify to the front (main.rs, show_spotify).
+    callback show-player();
     // Where the song is and how long it is, in seconds (0 long: unknown, no
     // bar); a jump asked for, in seconds.
     in property <float> song-pos;
@@ -1157,19 +1183,12 @@ export component Island inherits Window {
                 padding-right: 8px;
                 spacing: 10px;
                 alignment: stretch;
-                Rectangle {
+                SongCover {
                     y: 8px;
                     width: 28px;
                     height: 28px;
-                    border-radius: 2px;
-                    clip: true;
-                    background: #26292f;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.cover;
-                        image-fit: ImageFit.cover;
-                    }
+                    source: root.cover;
+                    clicked => { root.show-player(); }
                 }
                 // The song, and under it how far it is: a 3 px bar as wide as
                 // the text between the cover and the buttons (iOS's mini
@@ -1264,20 +1283,13 @@ export component Island inherits Window {
 
             // Nested in the panel: its radius is the panel's less the gap,
             // 10 - 8 = 2 px, as every corner in the island.
-            Rectangle {
+            SongCover {
                 x: 8px;
                 y: parent.top;
                 width: 40px;
                 height: 40px;
-                border-radius: 2px;
-                clip: true;
-                background: #26292f;
-                Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.cover;
-                    image-fit: ImageFit.cover;
-                }
+                source: root.cover;
+                clicked => { root.show-player(); }
             }
             Text {
                 x: 58px;
