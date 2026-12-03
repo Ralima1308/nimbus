@@ -74,6 +74,8 @@ thread_local! {
     static PLAY_PRESSED: Cell<Option<(bool, Instant)>> = const { Cell::new(None) };
     /// A jump in the track as asked, shown at once and until Spotify's
     /// timeline comes round to it or `SEEK_TRUST` passes.
+    /// The view as last shown, to put the island on top as it comes back.
+    static LAST_VIEW: Cell<Option<state::View>> = const { Cell::new(None) };
     static SEEK_PRESSED: Cell<Option<(Duration, Instant)>> = const { Cell::new(None) };
     /// Moves the progress bar on while the island is open and a song plays;
     /// folded or paused it does not run (nothing to see, nothing to pay).
@@ -1310,6 +1312,65 @@ fn directwrite_tone() -> Option<(f32, f32)> {
     }
 }
 
+/// The island on top of every window, as a topmost window should be. Windows
+/// pushed it under ordinary windows now and then (the owner, 2026-12-03:
+/// "verschwindet unter Apps"; its topmost flag stayed set while it stood under
+/// Teams, Word and the browsers), so it takes its place again whenever
+/// another app comes to the front, and as it reveals itself: an event of
+/// Windows, no timer. Not while a game, a full-screen video or a
+/// presentation is in front, which the island leaves alone. The search bar
+/// goes back just behind it.
+fn keep_on_top() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+    };
+    let hwnd = HWND.get() as windows_sys::Win32::Foundation::HWND;
+    if hwnd.is_null() || game_in_front() {
+        return;
+    }
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    search::behind_island();
+}
+
+/// Another app's window came to the front (Nimbus' own are skipped).
+fn watch_foreground() {
+    use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+    unsafe extern "system" fn changed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: windows_sys::Win32::Foundation::HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        keep_on_top();
+    }
+    // A window to the front, and one back from the taskbar: two hooks, since
+    // the events between those two (clicks, menus, moves) are none of ours.
+    for event in [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND] {
+        let hook = unsafe {
+            SetWinEventHook(
+                event,
+                event,
+                std::ptr::null_mut(),
+                Some(changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_null() {
+            log::line("island: no foreground hook, Windows may push the island under other windows");
+        }
+    }
+}
+
 /// Game mode: a full-screen app is in front, as Windows tells it to hold back
 /// its own notifications. That covers games in full screen and in borderless
 /// windowed full screen, also full-screen videos and presentations (the
@@ -1318,12 +1379,18 @@ fn directwrite_tone() -> Option<(f32, f32)> {
 /// in front; its pointer was hidden only a third of the time and never
 /// clipped, so neither of those tells a game.
 fn game_in_front() -> bool {
-    use windows_sys::Win32::UI::Shell::{
-        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-    };
+    notification_state().is_some_and(|state| {
+        use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+        matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    })
+}
+
+/// What Windows says of the user's state for notifications (QUNS_*), for
+/// game mode and its log line.
+fn notification_state() -> Option<i32> {
+    use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
     let mut state = 0;
-    let read = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
-    read && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    (unsafe { SHQueryUserNotificationState(&mut state) } >= 0).then_some(state)
 }
 
 /// Windows' "Animationseffekte" (Settings, Accessibility, Visual effects):
@@ -1411,6 +1478,10 @@ fn apply(ui: &Island) {
     ui.set_open(view == state::View::Open);
     show_progress(ui);
     ui.set_shown(view != state::View::Hidden);
+    // Coming back on screen, on top of everything again.
+    if LAST_VIEW.replace(Some(view)) != Some(view) && view != state::View::Hidden {
+        keep_on_top();
+    }
     show_music(ui, view == state::View::Compact, effects);
     MODEL.with_borrow(|m| {
         show_card(ui, m.card(), m.notice());
@@ -1838,6 +1909,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
                 HWND.set(hwnd as isize);
                 unsafe { SetWindowSubclass(hwnd, Some(keep_island_style), 1, 0) };
+                watch_foreground();
                 set_island_style();
             }
         }
@@ -1866,7 +1938,23 @@ fn main() -> Result<(), slint::PlatformError> {
             if ticks.replace(ticks.get().wrapping_add(1)) % 60 == 0 {
                 let now_game = game_in_front();
                 if game.replace(now_game) != now_game {
-                    log::line(if now_game { "game mode on: a full-screen app is in front" } else { "game mode off" });
+                    if now_game {
+                        // Which of them, and what is in front: short spells came
+                        // up on the work laptop with no game (2026-12-03).
+                        let front = unsafe { GetForegroundWindow() };
+                        let mut pid = 0u32;
+                        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(front, &mut pid) };
+                        let exe = capture::exe_path(pid).unwrap_or_default();
+                        let exe = exe.rsplit('\\').next().unwrap_or_default().to_string();
+                        log::line(format!(
+                            "game mode on: a full-screen app is in front (state {}, {exe})",
+                            notification_state().unwrap_or(-1)
+                        ));
+                    } else {
+                        log::line("game mode off");
+                        // Windows may have pushed the island down meanwhile.
+                        keep_on_top();
+                    }
                     // Music neither keeps nor brings the island over it.
                     MODEL.with_borrow_mut(|m| m.set_full_screen(now_game, Instant::now()));
                     apply(&ui);
