@@ -2034,6 +2034,9 @@ fn main() -> Result<(), slint::PlatformError> {
             // Whether the island is the window in front: asked only while the
             // note has the keyboard, the one time it counts.
             let ours = NOTE_KEYS.get() && unsafe { GetForegroundWindow() } as isize == HWND.get();
+            if ui.get_note_active() != ours {
+                ui.set_note_active(ours);
+            }
             // Esc steps back (step_back): over the open island, or in the
             // note while it has the keyboard. The island holds the key then
             // (hotkeys.rs), so it goes to the island alone; the island has

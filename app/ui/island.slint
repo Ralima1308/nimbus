@@ -852,6 +852,9 @@ export component Island inherits Window {
     // A newer Nimbus is out (update.rs): a dot on the gear.
     in property <bool> update-ready;
     callback note-edited();
+    // The open note's island is the window in front (main.rs, the pointer
+    // poll): the field keeps the keyboard then.
+    in property <bool> note-active;
 
     // The motion of the design pass of 2026-11-04, as motion.rs decides it.
     // main.rs counts each one up and sets its `-run` to the same number, which
@@ -1699,7 +1702,7 @@ export component Island inherits Window {
                         color: #6b7079;
                         font-size: 13px;
                     }
-                    TextInput {
+                    field := TextInput {
                         width: 100%;
                         height: 100%;
                         single-line: false;
@@ -1719,6 +1722,16 @@ export component Island inherits Window {
                         }
                         init => { self.take(); }
                         edited => { root.note-edited(); }
+                    }
+                    // Opened by its shortcut, the note comes while the island
+                    // is still folded, its field clipped away, and Slint takes
+                    // the focus from a field out of sight at the next pointer
+                    // event (the owner, 2026-12-03: typed text went nowhere).
+                    // Taken again until the field holds it.
+                    Timer {
+                        interval: 30ms;
+                        running: root.note-active && !field.has-focus;
+                        triggered => { field.take(); }
                     }
                 }
             }
