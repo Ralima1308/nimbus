@@ -302,8 +302,12 @@ fn show_update(window: &SettingsWindow) {
 }
 
 fn set_update(state: UpdateState) {
+    let ready = state == UpdateState::Available;
     UPDATE.set(state);
     with_settings_window(show_update);
+    if let Some(ui) = ISLAND.with_borrow(|w| w.as_ref().and_then(|w| w.upgrade())) {
+        ui.set_update_ready(ready);
+    }
 }
 
 /// The logo of Nimbus' own cards (an update), from the package's logo.
