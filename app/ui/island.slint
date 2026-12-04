@@ -2953,7 +2953,12 @@ export component Island inherits Window {
             border-bottom-left-radius: root.island-r;
             border-bottom-right-radius: root.island-r;
             TouchArea { }
+            // Held at the island's top left: left to itself it was centred
+            // in the island as that sprang to its height, and the whole page
+            // jumped by half the difference (the owner, 2026-12-04).
             prefs-panel := PrefsPanel {
+                x: 0;
+                y: 0;
                 width: root.open-w;
                 height: root.settings-h;
                 close => { root.settings-close(); }
