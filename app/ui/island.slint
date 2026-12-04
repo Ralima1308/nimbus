@@ -703,13 +703,813 @@ component Glow inherits Rectangle {
     background: @radial-gradient(circle, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0.16) 24.7%, root.tint.with-alpha(0) 70.7%, root.tint.with-alpha(0) 100%);
 }
 
+// A switch of the settings: Signalblau on, grey off.
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? #3b9eff : #33363c;
+    // The knob stretches 4 px while pressed (Apple's switches do), towards
+    // the side it is not on.
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: switch.pressed ? 20px : 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? #ffffff : #c9ccd2;
+        animate width { duration: Motion.still ? 0ms : 150ms; easing: ease-out; }
+    }
+    switch := TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// One row of a settings section: its label left, its control right.
+component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> last;
+    height: 48px;
+    Text {
+        x: 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        color: #f5f6f8;
+        font-size: 14px;
+        font-weight: 500;
+    }
+    if !root.last : Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: #24272d;
+    }
+    @children
+}
+
+// A shortcut's button: its keys, or "Tasten drücken …" while it records.
+component ShortcutButton inherits Pressable {
+    in property <string> keys;
+    in property <bool> recording;
+    callback clicked;
+    height: 28px;
+    width: label.preferred-width + 24px;
+    border-radius: 8px;
+    down: touch.pressed;
+    press-scale: 0.96;
+    background: root.recording ? #16314d : root.down ? #383b43 : touch.has-hover ? #2e3138 : #26292f;
+    border-width: root.recording ? 1px : 0;
+    border-color: #3b9eff;
+    label := Text {
+        x: 12px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.recording ? "Tasten drücken …" : root.keys;
+        color: root.recording ? #cfe6ff : #f5f6f8;
+        font-size: 12px;
+        font-family: root.recording ? "" : "Cascadia Mono";
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One agent of the settings: found on this machine, and whether
+// nimbus-hook is in its hook config.
+export struct AgentRow {
+    name: string,
+    found: bool,
+    installed: bool,
+}
+
+// One line of the change "Einrichten" or "Entfernen" would make, by its
+// leading "+" or "-": added green, removed red, the rest grey.
+export enum DiffKind { same, added, removed }
+
+export struct DiffLine {
+    text: string,
+    kind: DiffKind,
+}
+
+// One app of the settings' notifications: its name, its logo, and
+// whether its notifications come up.
+export struct NoticeApp {
+    name: string,
+    logo: image,
+    on: bool,
+}
+
+// The settings as the island shows them (the owner, 2026-12-04: in the
+// island instead of a window of their own; the gear opens it, everything
+// else goes, and only the settings stand). main.rs keeps this global.
+export global Prefs {
+    // The page the sidebar shows: 0 general, 1 island, 2 notifications,
+    // 3 shortcuts, 4 agents.
+    in-out property <int> page;
+
+    in-out property <bool> clock24: true;
+    in-out property <bool> autostart;
+    callback clock24-toggled(bool);
+    callback autostart-toggled(bool);
+    in-out property <bool> show-capture: true;
+    in-out property <bool> show-power: true;
+    in-out property <bool> show-downloads: true;
+    callback show-capture-toggled(bool);
+    callback show-power-toggled(bool);
+    callback show-downloads-toggled(bool);
+
+    // Updates (update.rs): this version, and where a check stands: 0 not
+    // asked, 1 asking, 2 up to date, 3 `update-version` is out, 4 installing,
+    // 5 failed (`update-error`).
+    in property <string> app-version;
+    in property <int> update-state;
+    in property <string> update-version;
+    in property <string> update-error;
+    callback update-check();
+    callback update-install();
+
+    // The agents: their rows and a line after a write.
+    in property <[AgentRow]> agents;
+    in property <string> agents-note;
+    callback agent-preview(int, bool);
+    // The change "Einrichten" or "Entfernen" would make, before anything is written.
+    in property <bool> preview-open;
+    in property <string> preview-title;
+    in property <string> preview-path;
+    in property <[DiffLine]> preview-diff;
+    in property <string> preview-backup;
+    in property <string> preview-error;
+    callback preview-cancel();
+    callback preview-write();
+
+    // The shortcuts: their keys, whether another app holds them, and which
+    // one records (0 none, 1 the note, 2 do not disturb, 3 the search bar).
+    in property <string> note-keys;
+    in property <string> dnd-keys;
+    in property <string> search-keys;
+    in property <bool> note-taken;
+    in property <bool> dnd-taken;
+    in property <bool> search-taken;
+    in-out property <int> recording;
+    callback record(int);
+    callback cancel-record();
+    // A key with its modifiers while recording; true when it became the shortcut.
+    callback key-captured(string, bool, bool, bool, bool) -> bool;
+
+    // Windows notifications (board "Nimbus · Benachrichtigungen"): the switch,
+    // the apps, and whether Nimbus has the package identity they need.
+    in-out property <bool> notices-on;
+    in property <bool> notices-identity: true;
+    in property <[NoticeApp]> notice-apps;
+    callback notices-toggled(bool);
+    callback notice-app-toggled(int, bool);
+}
+
+// A section's heading over its box.
+component SectionTitle inherits Text {
+    color: #8e939c;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 1.1px;
+}
+
+// A section's box: the rows on the card colour, rounded as the cards.
+component Section inherits Rectangle {
+    border-radius: 10px;
+    background: #141518;
+    VerticalLayout {
+        @children
+    }
+}
+
+// One page of the settings: it scrolls when longer than its place, and fades
+// and rises 6 px into place as the sidebar picks it (always animated, the
+// owner).
+component PrefsPage inherits Rectangle {
+    in property <int> index;
+    property <float> shown: Prefs.page == root.index ? 1 : 0;
+    animate shown { duration: 180ms; easing: ease-in-out; }
+    opacity: self.shown;
+    visible: self.shown > 0;
+    clip: true;
+    page := Flickable {
+        y: Motion.still ? 0 : (1 - root.shown) * 6px;
+        height: root.height;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: root.width - 8px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            alignment: start;
+            @children
+        }
+    }
+    // Where the page stands, while it scrolls.
+    if page.content-height > page.height : Rectangle {
+        x: parent.width - 4px;
+        y: (-page.content-y) / page.content-height * page.height;
+        width: 3px;
+        height: page.height * page.height / page.content-height;
+        border-radius: 1.5px;
+        background: #33363c;
+    }
+}
+
+// A row with a switch.
+component SwitchRow inherits SettingRow {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    Toggle {
+        x: parent.width - self.width - 14px;
+        y: (parent.height - self.height) / 2;
+        checked <=> root.checked;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+// A shortcut's row: its name, "Belegt" while another app holds it, its keys.
+component ShortcutRow inherits SettingRow {
+    in property <int> which;
+    in property <string> keys;
+    in property <bool> taken;
+    callback record();
+    button := ShortcutButton {
+        x: parent.width - self.width - 12px;
+        y: (parent.height - self.height) / 2;
+        keys: root.keys;
+        recording: Prefs.recording == root.which;
+        clicked => { root.record(); }
+    }
+    if root.taken && Prefs.recording != root.which : Text {
+        x: button.x - self.width - 10px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: "Belegt";
+        color: #ff8a84;
+        font-size: 12px;
+    }
+}
+
+// One page of the sidebar: its glyph and name, white on grey while shown.
+component SideItem inherits Pressable {
+    in property <int> index;
+    in property <string> label;
+    in property <bool> dot;
+    property <bool> on: Prefs.page == root.index;
+    height: 32px;
+    border-radius: 8px;
+    down: touch.pressed;
+    press-scale: 0.97;
+    background: !root.on && touch.has-hover ? #ffffff0d : transparent;
+    animate background { duration: 120ms; }
+    Rectangle {
+        x: 10px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        @children
+    }
+    Text {
+        x: 36px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        color: root.on ? #f5f6f8 : #9da2ab;
+        font-size: 13px;
+        font-weight: root.on ? 600 : 500;
+        animate color { duration: 120ms; }
+    }
+    // A newer Nimbus waits: the blue dot, as on the gear.
+    Rectangle {
+        property <float> shown: root.dot ? 1 : 0;
+        animate shown { duration: 200ms; easing: ease-out; }
+        x: parent.width - 18px;
+        y: (parent.height - 7px) / 2;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: #3b9eff;
+        opacity: self.shown;
+        transform-scale: 0.5 + self.shown / 2;
+    }
+    touch := TouchArea {
+        clicked => {
+            Prefs.page = root.index;
+        }
+    }
+}
+
+// The settings in the open island: the sidebar at the left, the page at the
+// right, the cross at the top right. Esc steps back (main.rs): out of a
+// shortcut that records, out of an agent's change, then out of the settings.
+component PrefsPanel inherits Rectangle {
+    callback close();
+    property <color> ink: #c9ccd2;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if Prefs.recording == 0 {
+                return reject;
+            }
+            if event.text == Key.Escape {
+                Prefs.cancel-record();
+                return accept;
+            }
+            Prefs.key-captured(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            accept
+        }
+        changed has-focus => {
+            if !self.has-focus && Prefs.recording != 0 {
+                Prefs.cancel-record();
+            }
+        }
+    }
+
+    // The heading and the cross, in the row of the island's buttons.
+    Text {
+        x: 22px;
+        y: 9px;
+        height: 26px;
+        vertical-alignment: center;
+        text: "Einstellungen";
+        color: #f5f6f8;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    HeaderButton {
+        x: parent.width - 18px - 26px;
+        y: 9px;
+        clicked => { root.close(); }
+        Path {
+            x: (parent.width - 9px) / 2;
+            y: (parent.height - 9px) / 2;
+            width: 9px;
+            height: 9px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: #c9ccd2;
+            stroke-width: 1.6px;
+            stroke-line-cap: round;
+            commands: "M1 1l8 8M9 1 1 9";
+        }
+    }
+
+    // The sidebar: the shown page's grey slides to it.
+    side := Rectangle {
+        x: 12px;
+        y: 44px;
+        width: 156px;
+        height: parent.height - 44px - 12px;
+        Rectangle {
+            y: Prefs.page * 34px;
+            height: 32px;
+            border-radius: 8px;
+            background: #26292f;
+            animate y { duration: Motion.still ? 0ms : 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+        }
+        VerticalLayout {
+            alignment: start;
+            spacing: 2px;
+            SideItem {
+                index: 0;
+                label: "Allgemein";
+                dot: Prefs.update-state == 3;
+                Gear {
+                    width: 100%;
+                    height: 100%;
+                    ink: root.ink;
+                    hole: Prefs.page == 0 ? #26292f : black;
+                }
+            }
+            SideItem {
+                index: 1;
+                label: "Insel";
+                // A screen with the island at its top.
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: root.ink;
+                    stroke-width: 1.8px;
+                    stroke-line-join: round;
+                    commands: "M5 4.5H19A2.5 2.5 0 0 1 21.5 7V17A2.5 2.5 0 0 1 19 19.5H5A2.5 2.5 0 0 1 2.5 17V7A2.5 2.5 0 0 1 5 4.5Z";
+                }
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: root.ink;
+                    commands: "M9 7.5H15A1.5 1.5 0 0 1 15 10.5H9A1.5 1.5 0 0 1 9 7.5Z";
+                }
+            }
+            SideItem {
+                index: 2;
+                label: "Mitteilungen";
+                // A bell, filled (iOS's bell.fill in spirit).
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: root.ink;
+                    stroke: root.ink;
+                    stroke-width: 0.8px;
+                    stroke-line-join: round;
+                    commands: "M12 3A6 6 0 0 0 6 9V13.2L4.2 16.2A0.8 0.8 0 0 0 4.9 17.4H19.1A0.8 0.8 0 0 0 19.8 16.2L18 13.2V9A6 6 0 0 0 12 3ZM9.6 18.8A2.4 2.4 0 0 0 14.4 18.8Z";
+                }
+            }
+            SideItem {
+                index: 3;
+                label: "Tastenkürzel";
+                // A keyboard, filled, its keys in the sidebar's colour.
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: root.ink;
+                    commands: "M4.5 5.5H19.5A2.5 2.5 0 0 1 22 8V16A2.5 2.5 0 0 1 19.5 18.5H4.5A2.5 2.5 0 0 1 2 16V8A2.5 2.5 0 0 1 4.5 5.5Z";
+                }
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Prefs.page == 3 ? #26292f : black;
+                    stroke-width: 1.7px;
+                    stroke-line-cap: round;
+                    commands: "M6.5 9.8H7M10.5 9.8H11M14.5 9.8H15M17.5 9.8H18M7.5 14.4H16.5";
+                }
+            }
+            SideItem {
+                index: 4;
+                label: "Agenten";
+                // A terminal, filled, its prompt in the sidebar's colour.
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: root.ink;
+                    commands: "M5 3.5H19A2.5 2.5 0 0 1 21.5 6V18A2.5 2.5 0 0 1 19 20.5H5A2.5 2.5 0 0 1 2.5 18V6A2.5 2.5 0 0 1 5 3.5Z";
+                }
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Prefs.page == 4 ? #26292f : black;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M7 9L10 12L7 15M12.5 15H17";
+                }
+            }
+        }
+    }
+
+    // The pages.
+    pages := Rectangle {
+        x: side.x + side.width + 12px;
+        y: 44px;
+        width: parent.width - self.x - 12px;
+        height: parent.height - 44px - 12px;
+
+        PrefsPage {
+            index: 0;
+            Section {
+                SwitchRow {
+                    label: "Mit Windows starten";
+                    checked <=> Prefs.autostart;
+                    toggled(on) => { Prefs.autostart-toggled(on); }
+                }
+                SwitchRow {
+                    label: "24-Stunden-Uhr";
+                    last: true;
+                    checked <=> Prefs.clock24;
+                    toggled(on) => { Prefs.clock24-toggled(on); }
+                }
+            }
+            Rectangle { height: 6px; }
+            SectionTitle { text: "UPDATES"; }
+            Section {
+                SettingRow {
+                    label: "Nimbus " + Prefs.app-version;
+                    last: true;
+                    // One button that says where the check stands (the
+                    // owner, 2026-12-02: no word beside it, the button's
+                    // own text changes). As wide in every state, so it
+                    // never jumps; its colour crossfades.
+                    Pill {
+                        width: 190px;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        size: 12px;
+                        text: Prefs.update-state == 1 ? "Suche ..."
+                            : Prefs.update-state == 2 ? "Aktuell"
+                            : Prefs.update-state == 3 ? "Auf " + Prefs.update-version + " aktualisieren"
+                            : Prefs.update-state == 4 ? "Wird geladen ..."
+                            : Prefs.update-state == 5 ? Prefs.update-error
+                            : "Nach Updates suchen";
+                        fill: Prefs.update-state == 3 ? #3b9eff : #26292f;
+                        ink: Prefs.update-state == 3 ? #0b0c0e
+                            : Prefs.update-state == 2 ? #86efac
+                            : Prefs.update-state == 5 ? #ff8a84 : #c9ccd2;
+                        strong: Prefs.update-state == 3;
+                        enabled: Prefs.update-state != 1 && Prefs.update-state != 4;
+                        clicked => {
+                            if Prefs.update-state == 3 {
+                                Prefs.update-install();
+                            } else {
+                                Prefs.update-check();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        PrefsPage {
+            index: 1;
+            SectionTitle { text: "IN DER INSEL ZEIGEN"; }
+            Section {
+                SwitchRow {
+                    label: "Mikrofon und Kamera";
+                    checked <=> Prefs.show-capture;
+                    toggled(on) => { Prefs.show-capture-toggled(on); }
+                }
+                SwitchRow {
+                    label: "Akku";
+                    checked <=> Prefs.show-power;
+                    toggled(on) => { Prefs.show-power-toggled(on); }
+                }
+                SwitchRow {
+                    label: "Downloads";
+                    last: true;
+                    checked <=> Prefs.show-downloads;
+                    toggled(on) => { Prefs.show-downloads-toggled(on); }
+                }
+            }
+        }
+
+        PrefsPage {
+            index: 2;
+            Section {
+                SwitchRow {
+                    label: "Benachrichtigungen zeigen";
+                    last: Prefs.notices-identity;
+                    checked <=> Prefs.notices-on;
+                    toggled(on) => { Prefs.notices-toggled(on); }
+                }
+                if !Prefs.notices-identity : Rectangle {
+                    height: 48px;
+                    Text {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: "Ohne Paket-Identität kommen keine Benachrichtigungen an.";
+                        color: #fbc06a;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                }
+            }
+            if Prefs.notice-apps.length > 0 : Rectangle { height: 6px; }
+            if Prefs.notice-apps.length > 0 : SectionTitle { text: "APPS"; }
+            if Prefs.notice-apps.length > 0 : Section {
+                // Switched off, the apps stay to pick from, dimmed.
+                opacity: Prefs.notices-on ? 1 : 0.5;
+                animate opacity { duration: 180ms; }
+                for app[i] in Prefs.notice-apps : SettingRow {
+                    last: i == Prefs.notice-apps.length - 1;
+                    Rectangle {
+                        x: 14px;
+                        y: (parent.height - self.height) / 2;
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 6px;
+                        clip: true;
+                        background: app.logo.width > 0 ? transparent : #26292f;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: app.logo;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        x: 46px;
+                        width: parent.width - 46px - 64px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: app.name;
+                        color: #f5f6f8;
+                        font-size: 14px;
+                        font-weight: 500;
+                        overflow: elide;
+                    }
+                    Toggle {
+                        x: parent.width - self.width - 14px;
+                        y: (parent.height - self.height) / 2;
+                        checked: app.on;
+                        toggled(on) => { Prefs.notice-app-toggled(i, on); }
+                    }
+                }
+            }
+        }
+
+        PrefsPage {
+            index: 3;
+            Section {
+                ShortcutRow {
+                    label: "Notiz";
+                    which: 1;
+                    keys: Prefs.note-keys;
+                    taken: Prefs.note-taken;
+                    record => {
+                        keys.focus();
+                        Prefs.record(1);
+                    }
+                }
+                ShortcutRow {
+                    label: "Nicht stören";
+                    which: 2;
+                    keys: Prefs.dnd-keys;
+                    taken: Prefs.dnd-taken;
+                    record => {
+                        keys.focus();
+                        Prefs.record(2);
+                    }
+                }
+                ShortcutRow {
+                    label: "Suche";
+                    which: 3;
+                    last: true;
+                    keys: Prefs.search-keys;
+                    taken: Prefs.search-taken;
+                    record => {
+                        keys.focus();
+                        Prefs.record(3);
+                    }
+                }
+            }
+        }
+
+        PrefsPage {
+            index: 4;
+            Section {
+                for agent[i] in Prefs.agents : SettingRow {
+                    label: agent.name;
+                    last: i == Prefs.agents.length - 1;
+                    if !agent.found : Text {
+                        x: parent.width - self.width - 14px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: "Nicht gefunden";
+                        color: #858a93;
+                        font-size: 12px;
+                    }
+                    if agent.found && !agent.installed : Pill {
+                        width: self.preferred-width;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        text: "Einrichten";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        size: 12px;
+                        clicked => { Prefs.agent-preview(i, true); }
+                    }
+                    if agent.found && agent.installed : HorizontalLayout {
+                        width: self.preferred-width;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - 28px) / 2;
+                        height: 28px;
+                        spacing: 10px;
+                        Text {
+                            vertical-alignment: center;
+                            text: "Eingerichtet";
+                            color: #86efac;
+                            font-size: 12px;
+                        }
+                        Pill {
+                            text: "Entfernen";
+                            fill: #26292f;
+                            ink: #c9ccd2;
+                            size: 12px;
+                            clicked => { Prefs.agent-preview(i, false); }
+                        }
+                    }
+                }
+            }
+            if Prefs.agents-note != "" : Text {
+                text: Prefs.agents-note;
+                color: #858a93;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+
+        // "Einrichten" / "Entfernen": the exact change first, written after
+        // the click. It fades in over the agents' page and out again.
+        Rectangle {
+            property <float> shown: Prefs.preview-open ? 1 : 0;
+            animate shown { duration: 180ms; easing: ease-in-out; }
+            opacity: self.shown;
+            visible: self.shown > 0;
+            background: black;
+            TouchArea { }
+            VerticalLayout {
+                spacing: 10px;
+                padding-bottom: 2px;
+                Text {
+                    text: Prefs.preview-title;
+                    color: #f5f6f8;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: Prefs.preview-path;
+                    color: #8e939c;
+                    font-size: 12px;
+                    font-family: "Cascadia Mono";
+                    overflow: elide;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: #141518;
+                    clip: true;
+                    Flickable {
+                        content-height: diff.preferred-height + 20px;
+                        content-width: max(self.width, diff.preferred-width + 24px);
+                        diff := VerticalLayout {
+                            x: 12px;
+                            y: 10px;
+                            width: self.preferred-width;
+                            height: self.preferred-height;
+                            for line in Prefs.preview-diff : Text {
+                                text: line.text;
+                                color: line.kind == DiffKind.added ? #86efac
+                                    : line.kind == DiffKind.removed ? #ff8a84
+                                    : #9398a1;
+                                font-size: 12px;
+                                font-family: "Cascadia Mono";
+                            }
+                        }
+                    }
+                }
+                if Prefs.preview-backup != "" : Text {
+                    text: "Sicherung: " + Prefs.preview-backup;
+                    color: #858a93;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+                if Prefs.preview-error != "" : Text {
+                    text: Prefs.preview-error;
+                    color: #ff8a84;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Pill {
+                        text: "Abbrechen";
+                        fill: #26292f;
+                        ink: #c9ccd2;
+                        clicked => { Prefs.preview-cancel(); }
+                    }
+                    Pill {
+                        text: "Schreiben";
+                        fill: #3b9eff;
+                        ink: #0b0c0e;
+                        strong: true;
+                        enabled: Prefs.preview-error == "";
+                        clicked => { Prefs.preview-write(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component Island inherits Window {
     default-font-family: "Inter";
     no-frame: true;
     always-on-top: true;
     background: transparent;
     width: 720px;
-    height: 320px;
+    // Tall enough for the settings (`settings-h`).
+    height: 460px;
     title: "Nimbus";
 
     in property <OrbState> state: OrbState.idle;
@@ -849,6 +1649,11 @@ export component Island inherits Window {
     in property <bool> note-readonly;
     callback note-toggle();
     callback settings-open();
+    // The settings stand open in the island, alone (main.rs keeps it): the
+    // island grows to them, the rest fades under them.
+    in property <bool> settings;
+    callback settings-close();
+    property <length> settings-h: 440px;
     // A newer Nimbus is out (update.rs): a dot on the gear.
     in property <bool> update-ready;
     callback note-edited();
@@ -971,7 +1776,7 @@ export component Island inherits Window {
     in property <bool> reduce-motion;
     // The open island's height, also for the pointer poll in main.rs.
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    out property <length> open-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
+    out property <length> open-h: root.settings ? root.settings-h : 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
 
     // Opening and folding: the island's size and corners and the orb head
     // for these, and main.rs moves them there frame by frame (motion::Shape):
@@ -1006,7 +1811,7 @@ export component Island inherits Window {
     changed orb-w-to => { root.shape-moved(); }
     // Open, a card takes the orb's place: the note, do not disturb's card,
     // a notification's (its logo). main.rs keeps the orb still behind it.
-    out property <bool> orb-hidden: root.open && (root.note-open || root.card == CardKind.notice
+    out property <bool> orb-hidden: root.open && (root.settings || root.note-open || root.card == CardKind.notice
         || (root.dnd-shown && root.card == CardKind.none));
     changed orb-hidden => { root.shape-moved(); }
     // The open content fades in and out with the island (200 ms). Opening, it waits 120 ms for the island to grow
@@ -2121,6 +2926,31 @@ export component Island inherits Window {
             opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
             animate opacity { duration: 220ms; }
         }
+
+        // The settings over everything else: the island's black fades over
+        // the rest as they come (after the island has grown most of the way)
+        // and takes the pointer from it.
+        Rectangle {
+            property <float> shown: root.settings && root.open ? 1 : 0;
+            animate shown {
+                duration: root.reduce-motion ? 0ms : 200ms;
+                delay: root.settings && !root.reduce-motion ? 120ms : 0ms;
+                easing: ease-in-out;
+            }
+            width: parent.width;
+            height: parent.height;
+            opacity: self.shown;
+            visible: self.shown > 0;
+            background: black;
+            border-bottom-left-radius: root.island-r;
+            border-bottom-right-radius: root.island-r;
+            TouchArea { }
+            PrefsPanel {
+                width: root.open-w;
+                height: root.settings-h;
+                close => { root.settings-close(); }
+            }
+        }
     }
 
     // The neck lies over the island's key line, so the drop flows out of it.
@@ -2144,683 +2974,5 @@ export component Island inherits Window {
         commands: root.neck-sides;
         stroke: #ffffff1c;
         stroke-width: 1px;
-    }
-}
-
-// A switch of the settings window: Signalblau on, grey off.
-component Toggle inherits Rectangle {
-    in-out property <bool> checked;
-    callback toggled(bool);
-    width: 36px;
-    height: 20px;
-    border-radius: 10px;
-    background: root.checked ? #3b9eff : #33363c;
-    // The knob stretches 4 px while pressed (Apple's switches do), towards
-    // the side it is not on.
-    Rectangle {
-        x: root.checked ? parent.width - self.width - 2px : 2px;
-        y: 2px;
-        width: switch.pressed ? 20px : 16px;
-        height: 16px;
-        border-radius: 8px;
-        background: root.checked ? #ffffff : #c9ccd2;
-        animate width { duration: Motion.still ? 0ms : 150ms; easing: ease-out; }
-    }
-    switch := TouchArea {
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
-        }
-    }
-}
-
-// One row of a settings section: its label left, its control right.
-component SettingRow inherits Rectangle {
-    in property <string> label;
-    in property <bool> last;
-    height: 48px;
-    Text {
-        x: 14px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.label;
-        color: #f5f6f8;
-        font-size: 14px;
-        font-weight: 500;
-    }
-    if !root.last : Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: #24272d;
-    }
-    @children
-}
-
-// A shortcut's button: its keys, or "Tasten drücken …" while it records.
-component ShortcutButton inherits Pressable {
-    in property <string> keys;
-    in property <bool> recording;
-    callback clicked;
-    height: 28px;
-    width: label.preferred-width + 24px;
-    border-radius: 8px;
-    down: touch.pressed;
-    press-scale: 0.96;
-    background: root.recording ? #16314d : root.down ? #383b43 : touch.has-hover ? #2e3138 : #26292f;
-    border-width: root.recording ? 1px : 0;
-    border-color: #3b9eff;
-    label := Text {
-        x: 12px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.recording ? "Tasten drücken …" : root.keys;
-        color: root.recording ? #cfe6ff : #f5f6f8;
-        font-size: 12px;
-        font-family: root.recording ? "" : "Cascadia Mono";
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-// One agent of the settings window: found on this machine, and whether
-// nimbus-hook is in its hook config.
-export struct AgentRow {
-    name: string,
-    found: bool,
-    installed: bool,
-}
-
-// One line of the change "Einrichten" or "Entfernen" would make, by its
-// leading "+" or "-": added green, removed red, the rest grey.
-export enum DiffKind { same, added, removed }
-
-export struct DiffLine {
-    text: string,
-    kind: DiffKind,
-}
-
-// One app of the settings window's notifications: its name, its logo, and
-// whether its notifications come up.
-export struct NoticeApp {
-    name: string,
-    logo: image,
-    on: bool,
-}
-
-// The settings window (board "Nimbus · Einstellungen"), opened from the tray.
-export component SettingsWindow inherits Window {
-    default-font-family: "Inter";
-    no-frame: true;
-    title: "Nimbus";
-    icon: root.app-icon;
-    width: 520px;
-    height: 620px;
-    background: #141518;
-
-    in property <image> app-icon;
-    in-out property <bool> clock24: true;
-    in-out property <bool> autostart;
-    callback clock24-toggled(bool);
-    callback autostart-toggled(bool);
-    in-out property <bool> show-capture: true;
-    in-out property <bool> show-power: true;
-    in-out property <bool> show-downloads: true;
-    callback show-capture-toggled(bool);
-    callback show-power-toggled(bool);
-    callback show-downloads-toggled(bool);
-    callback drag();
-    callback close-window();
-
-    // Updates (update.rs): this version, and where a check stands: 0 not
-    // asked, 1 asking, 2 up to date, 3 `update-version` is out, 4 installing,
-    // 5 failed (`update-error`).
-    in property <string> app-version;
-    in property <int> update-state;
-    in property <string> update-version;
-    in property <string> update-error;
-    callback update-check();
-    callback update-install();
-
-    // The agents: their rows and a line after a write.
-    in property <[AgentRow]> agents;
-    in property <string> agents-note;
-    callback agent-preview(int, bool);
-    // The change "Einrichten" or "Entfernen" would make, before anything is written.
-    in property <bool> preview-open;
-    in property <string> preview-title;
-    in property <string> preview-path;
-    in property <[DiffLine]> preview-diff;
-    in property <string> preview-backup;
-    in property <string> preview-error;
-    callback preview-cancel();
-    callback preview-write();
-
-    // The shortcuts: their keys, whether another app holds them, and which
-    // one records (0 none, 1 the note, 2 do not disturb, 3 the search bar).
-    in property <string> note-keys;
-    in property <string> dnd-keys;
-    in property <string> search-keys;
-    in property <bool> note-taken;
-    in property <bool> dnd-taken;
-    in property <bool> search-taken;
-    in-out property <int> recording;
-    callback record(int);
-    callback cancel-record();
-    // A key with its modifiers while recording; true when it became the shortcut.
-    callback key-captured(string, bool, bool, bool, bool) -> bool;
-
-    // Windows notifications (board "Nimbus · Benachrichtigungen"): the switch,
-    // the apps, and whether Nimbus has the package identity they need.
-    in-out property <bool> notices-on;
-    in property <bool> notices-identity: true;
-    in property <[NoticeApp]> notice-apps;
-    callback notices-toggled(bool);
-    callback notice-app-toggled(int, bool);
-
-    keys := FocusScope {
-        key-pressed(event) => {
-            if root.recording == 0 {
-                return reject;
-            }
-            if event.text == Key.Escape {
-                root.cancel-record();
-                return accept;
-            }
-            root.key-captured(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
-            accept
-        }
-        changed has-focus => {
-            if !self.has-focus && root.recording != 0 {
-                root.cancel-record();
-            }
-        }
-    }
-
-    // The title bar: drag to move, the cross hides the window.
-    Rectangle {
-        y: 0;
-        height: 40px;
-        background: #0f1012;
-        TouchArea {
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    root.drag();
-                }
-            }
-        }
-        Image {
-            x: 16px;
-            y: (40px - 14px) / 2;
-            width: 14px;
-            height: 14px;
-            source: root.app-icon;
-        }
-        Text {
-            x: 38px;
-            height: 40px;
-            vertical-alignment: center;
-            text: "Nimbus";
-            color: #c9ccd2;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        Pressable {
-            x: parent.width - 8px - 30px;
-            y: 5px;
-            width: 30px;
-            height: 30px;
-            border-radius: 8px;
-            down: close.pressed;
-            press-scale: 0.88;
-            background: close.pressed ? #ffffff1f : close.has-hover ? #ffffff12 : transparent;
-            animate background { duration: 120ms; }
-            Path {
-                x: 10px;
-                y: 10px;
-                width: 10px;
-                height: 10px;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                stroke: close.has-hover ? #f5f6f8 : #8e939c;
-                stroke-width: 1.6px;
-                stroke-line-cap: round;
-                commands: "M1 1l8 8M9 1 1 9";
-            }
-            close := TouchArea {
-                clicked => { root.close-window(); }
-            }
-        }
-    }
-
-    // The page scrolls once the apps make it longer than the window.
-    page := Flickable {
-        y: 40px;
-        height: parent.height - 40px;
-        content-height: content.preferred-height;
-
-        content := VerticalLayout {
-            width: root.width;
-            padding-left: 24px;
-            padding-right: 24px;
-            padding-top: 20px;
-            padding-bottom: 24px;
-            spacing: 10px;
-            alignment: start;
-
-            Text {
-                text: "UPDATES";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    SettingRow {
-                        label: "Nimbus " + root.app-version;
-                        last: true;
-                        // One button that says where the check stands (the
-                        // owner, 2026-12-02: no word beside it, the button's
-                        // own text changes). As wide in every state, so it
-                        // never jumps; its colour crossfades.
-                        Pill {
-                            width: 190px;
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - self.height) / 2;
-                            size: 12px;
-                            text: root.update-state == 1 ? "Suche ..."
-                                : root.update-state == 2 ? "Aktuell"
-                                : root.update-state == 3 ? "Auf " + root.update-version + " aktualisieren"
-                                : root.update-state == 4 ? "Wird geladen ..."
-                                : root.update-state == 5 ? root.update-error
-                                : "Nach Updates suchen";
-                            fill: root.update-state == 3 ? #3b9eff : #26292f;
-                            ink: root.update-state == 3 ? #0b0c0e
-                                : root.update-state == 2 ? #86efac
-                                : root.update-state == 5 ? #ff8a84 : #c9ccd2;
-                            strong: root.update-state == 3;
-                            enabled: root.update-state != 1 && root.update-state != 4;
-                            clicked => {
-                                if root.update-state == 3 {
-                                    root.update-install();
-                                } else {
-                                    root.update-check();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Rectangle { height: 14px; }
-            Text {
-                text: "AGENTEN";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    for agent[i] in root.agents : SettingRow {
-                        label: agent.name;
-                        last: i == root.agents.length - 1;
-                        if !agent.found : Text {
-                            x: parent.width - self.width - 14px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Nicht gefunden";
-                            color: #858a93;
-                            font-size: 12px;
-                        }
-                        if agent.found && !agent.installed : Pill {
-                            width: self.preferred-width;
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - self.height) / 2;
-                            text: "Einrichten";
-                            fill: #3b9eff;
-                            ink: #0b0c0e;
-                            strong: true;
-                            size: 12px;
-                            clicked => { root.agent-preview(i, true); }
-                        }
-                        if agent.found && agent.installed : HorizontalLayout {
-                            width: self.preferred-width;
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - 28px) / 2;
-                            height: 28px;
-                            spacing: 10px;
-                            Text {
-                                vertical-alignment: center;
-                                text: "Eingerichtet";
-                                color: #86efac;
-                                font-size: 12px;
-                            }
-                            Pill {
-                                text: "Entfernen";
-                                fill: #26292f;
-                                ink: #c9ccd2;
-                                size: 12px;
-                                clicked => { root.agent-preview(i, false); }
-                            }
-                        }
-                    }
-                }
-            }
-            if root.agents-note != "" : Text {
-                text: root.agents-note;
-                color: #858a93;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-
-            Rectangle { height: 14px; }
-            Text {
-                text: "BENACHRICHTIGUNGEN";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    SettingRow {
-                        label: "Benachrichtigungen zeigen";
-                        last: root.notices-identity && root.notice-apps.length == 0;
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.notices-on;
-                            toggled(on) => { root.notices-toggled(on); }
-                        }
-                    }
-                    if !root.notices-identity : Rectangle {
-                        height: 48px;
-                        Text {
-                            x: 14px;
-                            width: parent.width - 28px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Ohne Paket-Identität kommen keine Benachrichtigungen an.";
-                            color: #fbc06a;
-                            font-size: 13px;
-                            overflow: elide;
-                        }
-                    }
-                    for app[i] in root.notice-apps : SettingRow {
-                        last: i == root.notice-apps.length - 1;
-                        Rectangle {
-                            x: 14px;
-                            y: (parent.height - self.height) / 2;
-                            width: 22px;
-                            height: 22px;
-                            border-radius: 6px;
-                            clip: true;
-                            background: app.logo.width > 0 ? transparent : #26292f;
-                            Image {
-                                width: 100%;
-                                height: 100%;
-                                source: app.logo;
-                                image-fit: contain;
-                            }
-                        }
-                        Text {
-                            x: 46px;
-                            width: parent.width - 46px - 64px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: app.name;
-                            color: #f5f6f8;
-                            font-size: 14px;
-                            font-weight: 500;
-                            overflow: elide;
-                        }
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked: app.on;
-                            toggled(on) => { root.notice-app-toggled(i, on); }
-                        }
-                    }
-                }
-            }
-
-            Rectangle { height: 14px; }
-            Text {
-                text: "ALLGEMEIN";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    SettingRow {
-                        label: "24-Stunden-Uhr";
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.clock24;
-                            toggled(on) => { root.clock24-toggled(on); }
-                        }
-                    }
-                    SettingRow {
-                        label: "Mit Windows starten";
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.autostart;
-                            toggled(on) => { root.autostart-toggled(on); }
-                        }
-                    }
-                    SettingRow {
-                        label: "Mikrofon und Kamera anzeigen";
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.show-capture;
-                            toggled(on) => { root.show-capture-toggled(on); }
-                        }
-                    }
-                    SettingRow {
-                        label: "Akku anzeigen";
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.show-power;
-                            toggled(on) => { root.show-power-toggled(on); }
-                        }
-                    }
-                    SettingRow {
-                        label: "Downloads anzeigen";
-                        last: true;
-                        Toggle {
-                            x: parent.width - self.width - 14px;
-                            y: (parent.height - self.height) / 2;
-                            checked <=> root.show-downloads;
-                            toggled(on) => { root.show-downloads-toggled(on); }
-                        }
-                    }
-                }
-            }
-
-            Rectangle { height: 14px; }
-            Text {
-                text: "TASTENKÜRZEL";
-                color: #8e939c;
-                font-size: 12px;
-                font-weight: 600;
-                letter-spacing: 1.2px;
-            }
-            Rectangle {
-                border-radius: 10px;
-                background: #1a1c20;
-                VerticalLayout {
-                    SettingRow {
-                        label: "Notiz";
-                        note := ShortcutButton {
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - self.height) / 2;
-                            keys: root.note-keys;
-                            recording: root.recording == 1;
-                            clicked => {
-                                keys.focus();
-                                root.record(1);
-                            }
-                        }
-                        if root.note-taken && root.recording != 1 : Text {
-                            x: note.x - self.width - 10px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Belegt";
-                            color: #ff8a84;
-                            font-size: 12px;
-                        }
-                    }
-                    SettingRow {
-                        label: "Nicht stören";
-                        dnd := ShortcutButton {
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - self.height) / 2;
-                            keys: root.dnd-keys;
-                            recording: root.recording == 2;
-                            clicked => {
-                                keys.focus();
-                                root.record(2);
-                            }
-                        }
-                        if root.dnd-taken && root.recording != 2 : Text {
-                            x: dnd.x - self.width - 10px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Belegt";
-                            color: #ff8a84;
-                            font-size: 12px;
-                        }
-                    }
-                    SettingRow {
-                        label: "Suche";
-                        last: true;
-                        search := ShortcutButton {
-                            x: parent.width - self.width - 12px;
-                            y: (parent.height - self.height) / 2;
-                            keys: root.search-keys;
-                            recording: root.recording == 3;
-                            clicked => {
-                                keys.focus();
-                                root.record(3);
-                            }
-                        }
-                        if root.search-taken && root.recording != 3 : Text {
-                            x: search.x - self.width - 10px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Belegt";
-                            color: #ff8a84;
-                            font-size: 12px;
-                        }
-                    }
-                }
-            }
-
-        }
-    }
-    // Where the page stands, while it scrolls.
-    if page.content-height > page.height : Rectangle {
-        x: parent.width - 7px;
-        y: page.y + (-page.content-y) / page.content-height * page.height;
-        width: 4px;
-        height: page.height * page.height / page.content-height;
-        border-radius: 2px;
-        background: #33363c;
-    }
-
-    // "Einrichten" / "Entfernen": the exact change first, written after the click.
-    if root.preview-open : Rectangle {
-        y: 40px;
-        height: parent.height - 40px;
-        background: #141518;
-        TouchArea { }
-        VerticalLayout {
-            padding: 24px;
-            padding-top: 20px;
-            spacing: 12px;
-            Text {
-                text: root.preview-title;
-                color: #f5f6f8;
-                font-size: 15px;
-                font-weight: 600;
-            }
-            Text {
-                text: root.preview-path;
-                color: #8e939c;
-                font-size: 12px;
-                font-family: "Cascadia Mono";
-                overflow: elide;
-            }
-            Rectangle {
-                vertical-stretch: 1;
-                border-radius: 8px;
-                background: #0b0c0e;
-                clip: true;
-                Flickable {
-                    content-height: diff.preferred-height + 20px;
-                    content-width: max(self.width, diff.preferred-width + 24px);
-                    diff := VerticalLayout {
-                        x: 12px;
-                        y: 10px;
-                        width: self.preferred-width;
-                        height: self.preferred-height;
-                        for line in root.preview-diff : Text {
-                            text: line.text;
-                            color: line.kind == DiffKind.added ? #86efac
-                                : line.kind == DiffKind.removed ? #ff8a84
-                                : #9398a1;
-                            font-size: 12px;
-                            font-family: "Cascadia Mono";
-                        }
-                    }
-                }
-            }
-            if root.preview-backup != "" : Text {
-                text: "Sicherung: " + root.preview-backup;
-                color: #858a93;
-                font-size: 12px;
-                overflow: elide;
-            }
-            if root.preview-error != "" : Text {
-                text: root.preview-error;
-                color: #ff8a84;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 8px;
-                Pill {
-                    text: "Abbrechen";
-                    fill: #26292f;
-                    ink: #c9ccd2;
-                    clicked => { root.preview-cancel(); }
-                }
-                Pill {
-                    text: "Schreiben";
-                    fill: #3b9eff;
-                    ink: #0b0c0e;
-                    strong: true;
-                    enabled: root.preview-error == "";
-                    clicked => { root.preview-write(); }
-                }
-            }
-        }
     }
 }

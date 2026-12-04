@@ -312,6 +312,13 @@ impl Orb {
     }
 }
 
+/// What holds the island open with the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    Note,
+    Settings,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Hidden,
@@ -420,8 +427,9 @@ pub struct Model {
     dnd: Dnd,
     /// When the minutes left of do not disturb drop by one, for the island's count.
     dnd_minute_at: Option<Instant>,
-    /// The note is open: it holds the island open and a card back.
-    note_open: bool,
+    /// The note or the settings are open: they hold the island open and a
+    /// card back.
+    holding: Option<Hold>,
     /// Notifications come up at all ("Benachrichtigungen zeigen"), and from
     /// which apps, by AppUserModelId.
     notices_on: bool,
@@ -502,7 +510,7 @@ impl Model {
             song: None,
             dnd: Dnd::Off,
             dnd_minute_at: None,
-            note_open: false,
+            holding: None,
             notices_on: false,
             notice_apps: HashSet::new(),
             notice: None,
@@ -546,24 +554,52 @@ impl Model {
     }
 
     pub fn note_open(&self) -> bool {
-        self.note_open
+        self.holding == Some(Hold::Note)
+    }
+
+    pub fn settings_open(&self) -> bool {
+        self.holding == Some(Hold::Settings)
     }
 
     /// The note button or Ctrl+Alt+K: the island opens on the note, in place
-    /// of a notification's card.
+    /// of a notification's card (and of the settings).
     pub fn open_note(&mut self) {
-        self.note_open = true;
+        self.hold(Hold::Note);
+    }
+
+    /// The gear or "Einstellungen" in the tray: the island opens on the
+    /// settings alone, in place of the note.
+    pub fn open_settings(&mut self) {
+        self.hold(Hold::Settings);
+    }
+
+    fn hold(&mut self, hold: Hold) {
+        self.holding = Some(hold);
         self.notice = None;
         self.hide_at = None;
         self.view = View::Open;
     }
 
-    /// The note goes (its button, Ctrl+Alt+K, Esc, a click elsewhere). A card
-    /// it held back comes up now; otherwise the island folds unless the
-    /// pointer is on it. A notification it held back counts its close time
-    /// from now, and comes up unless a card still holds it.
+    /// The settings go (their cross, the gear, Esc), as the note goes.
+    pub fn close_settings(&mut self, now: Instant) {
+        if self.settings_open() {
+            self.let_go(now);
+        }
+    }
+
+    /// The note goes (its button, Ctrl+Alt+K, Esc, a click elsewhere).
     pub fn close_note(&mut self, now: Instant) {
-        self.note_open = false;
+        if self.note_open() {
+            self.let_go(now);
+        }
+    }
+
+    /// The note or the settings go. A card they held back comes up now;
+    /// otherwise the island folds unless the pointer is on it. A notification
+    /// held back counts its close time from now, and comes up unless a card
+    /// still holds it.
+    fn let_go(&mut self, now: Instant) {
+        self.holding = None;
         match &self.card {
             Some(card) if !card.folded => self.view = View::Open,
             _ if !self.hovered => self.fold(now),
@@ -623,7 +659,7 @@ impl Model {
         if self.dnd != Dnd::Off {
             return;
         }
-        if self.card.is_some() || self.note_open {
+        if self.card.is_some() || self.holding.is_some() {
             self.held = Some((notice, now));
             return;
         }
@@ -643,7 +679,7 @@ impl Model {
     /// The notification that waited comes up once neither a card nor the note
     /// holds it, unless it is older than its close time by then.
     fn release_held(&mut self, now: Instant) {
-        if self.card.is_some() || self.note_open || self.dnd != Dnd::Off {
+        if self.card.is_some() || self.holding.is_some() || self.dnd != Dnd::Off {
             return;
         }
         let Some((notice, since)) = self.held.take() else { return };
@@ -733,7 +769,7 @@ impl Model {
             self.fold_if_empty(now);
             return vec![];
         }
-        self.note_open = false;
+        self.holding = None;
         self.notice = None;
         self.held = None;
         let replies = self.card.as_ref().map(|c| vec![Reply::Decline(c.request_id.clone())]).unwrap_or_default();
@@ -991,7 +1027,7 @@ impl Model {
         !self.sessions.is_empty()
             || self.card.is_some()
             || self.notice.is_some()
-            || self.note_open
+            || self.holding.is_some()
             || self.dnd != Dnd::Off
             || self.song.is_some()
     }
@@ -1013,7 +1049,7 @@ impl Model {
     /// stays open for its whole close time again.
     pub fn mouse_left(&mut self, now: Instant) {
         self.hovered = false;
-        if self.note_open {
+        if self.holding.is_some() {
             return;
         }
         match &self.card {
@@ -1028,8 +1064,8 @@ impl Model {
 
     /// Folded, hidden a minute later. A hidden island stays hidden.
     fn fold(&mut self, now: Instant) {
-        // The open note holds the island open.
-        if self.view == View::Hidden || self.note_open {
+        // The open note or settings hold the island open.
+        if self.view == View::Hidden || self.holding.is_some() {
             return;
         }
         self.view = View::Compact;
@@ -2727,6 +2763,37 @@ mod tests {
         assert!(m.notice().is_none(), "the card is up now");
         m.decide(true, closed + NOTICE_FOR);
         assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_settings_hold_the_island_open_and_a_notification_back() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.open_settings();
+        assert_eq!(m.view(), View::Open);
+        m.mouse_entered();
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Open, "the pointer leaving does not fold them");
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        m.close_note(now);
+        assert!(m.settings_open(), "closing the note leaves the settings");
+        m.close_settings(now);
+        assert!(!m.settings_open());
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_note_and_the_settings_take_each_others_place() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_settings();
+        m.open_note();
+        assert!(m.note_open() && !m.settings_open());
+        m.open_settings();
+        assert!(m.settings_open() && !m.note_open());
+        m.close_settings(now);
+        assert_eq!(m.view(), View::Compact, "closed away from the pointer, the island folds");
     }
 
     #[test]
