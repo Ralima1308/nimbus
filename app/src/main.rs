@@ -333,32 +333,20 @@ fn check_updates(ui: &Island, offer: bool) {
     let _ = std::thread::Builder::new().name("nimbus-update".into()).spawn(move || {
         let found = update::check();
         let _ = weak.upgrade_in_event_loop(move |ui| match found {
-            Ok(Some(release)) => {
-                log::line(format!("update: {} is out (this is {})", release.version, update::current()));
-                let version = release.version.clone();
-                UPDATE_RELEASE.set(Some(release));
-                set_update(UpdateState::Available);
-                if offer {
-                    let app_id = "nimbus:update".to_string();
-                    if let Some(logo) = own_logo() {
-                        LOGOS.with_borrow_mut(|l| l.insert(app_id.clone(), logo));
+            Ok(latest) => {
+                // The newest release's notes on the updates page: what the
+                // update brings, or what this version brought.
+                let prefs = ui.global::<Prefs>();
+                prefs.set_notes_version(latest.version.into());
+                prefs.set_notes(latest.notes.as_str().into());
+                prefs.set_note_rows(note_rows(&latest.notes));
+                match latest.update {
+                    Some(release) => offer_update(&ui, release, offer),
+                    None => {
+                        log::line(format!("update: {} is the newest", update::current()));
+                        set_update(UpdateState::Current);
                     }
-                    let notice = state::Notice {
-                        app_id,
-                        app: "Nimbus".into(),
-                        title: format!("Nimbus {version} ist da"),
-                        body: format!("Installiert ist {}", update::current()),
-                        action: Some(state::NoticeAction::Update(version)),
-                    };
-                    act(&ui, |m, now| {
-                        m.on_update(notice, now);
-                        vec![]
-                    });
                 }
-            }
-            Ok(None) => {
-                log::line(format!("update: {} is the newest", update::current()));
-                set_update(UpdateState::Current);
             }
             Err(err) => {
                 log::line(format!("update: check failed: {err}"));
@@ -366,6 +354,56 @@ fn check_updates(ui: &Island, offer: bool) {
             }
         });
     });
+}
+
+/// A release's notes as the updates page lists them: each category's tag,
+/// then its points.
+fn note_rows(notes: &str) -> ModelRc<NoteRow> {
+    let mut rows = Vec::new();
+    for (i, (kind, points)) in update::sections(notes).into_iter().enumerate() {
+        let kind = match kind {
+            update::Kind::New => 0,
+            update::Kind::Improved => 1,
+            update::Kind::Fixed => 2,
+            update::Kind::Removed => 3,
+        };
+        rows.push(NoteRow { heading: true, kind, text: "".into(), first: i == 0, last: false });
+        let count = points.len();
+        rows.extend(points.into_iter().enumerate().map(|(j, p)| NoteRow {
+            heading: false,
+            kind,
+            text: p.into(),
+            first: false,
+            last: j + 1 == count,
+        }));
+    }
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// A newer release: the updates page offers it, and after a start (`offer`)
+/// its card with "Später" and "Aktualisieren" comes up.
+fn offer_update(ui: &Island, release: update::Release, offer: bool) {
+    log::line(format!("update: {} is out (this is {})", release.version, update::current()));
+    let version = release.version.clone();
+    UPDATE_RELEASE.set(Some(release));
+    set_update(UpdateState::Available);
+    if offer {
+        let app_id = "nimbus:update".to_string();
+        if let Some(logo) = own_logo() {
+            LOGOS.with_borrow_mut(|l| l.insert(app_id.clone(), logo));
+        }
+        let notice = state::Notice {
+            app_id,
+            app: "Nimbus".into(),
+            title: format!("Nimbus {version} ist da"),
+            body: format!("Installiert ist {}", update::current()),
+            action: Some(state::NoticeAction::Update(version)),
+        };
+        act(ui, |m, now| {
+            m.on_update(notice, now);
+            vec![]
+        });
+    }
 }
 
 /// Fetches the newer release's installer and starts it; it stops this Nimbus
@@ -928,6 +966,10 @@ fn show_settings(ui: &Island, toggle: bool) {
     window.set_agents_note("".into());
     show_agents(&window);
     show_notice_apps(&window);
+    // The gear's blue dot leads to the update.
+    if UPDATE.with_borrow(|u| *u == UpdateState::Available) {
+        window.set_page(5);
+    }
     // Closed, they show the overview, not do not disturb's card again.
     DND_CARD.set(Some(false));
     act(ui, |m, _| {
