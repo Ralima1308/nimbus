@@ -338,7 +338,8 @@ fn check_updates(ui: &Island, offer: bool) {
                 // update brings, or what this version brought.
                 let prefs = ui.global::<Prefs>();
                 prefs.set_notes_version(latest.version.into());
-                prefs.set_notes(latest.notes.into());
+                prefs.set_notes(latest.notes.as_str().into());
+                prefs.set_note_rows(note_rows(&latest.notes));
                 match latest.update {
                     Some(release) => offer_update(&ui, release, offer),
                     None => {
@@ -353,6 +354,23 @@ fn check_updates(ui: &Island, offer: bool) {
             }
         });
     });
+}
+
+/// A release's notes as the updates page lists them: each category's tag,
+/// then its points.
+fn note_rows(notes: &str) -> ModelRc<NoteRow> {
+    let mut rows = Vec::new();
+    for (i, (kind, points)) in update::sections(notes).into_iter().enumerate() {
+        let kind = match kind {
+            update::Kind::New => 0,
+            update::Kind::Improved => 1,
+            update::Kind::Fixed => 2,
+            update::Kind::Removed => 3,
+        };
+        rows.push(NoteRow { heading: true, kind, text: "".into(), first: i == 0 });
+        rows.extend(points.into_iter().map(|p| NoteRow { heading: false, kind, text: p.into(), first: false }));
+    }
+    ModelRc::new(VecModel::from(rows))
 }
 
 /// A newer release: the updates page offers it, and after a start (`offer`)

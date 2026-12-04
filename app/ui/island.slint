@@ -798,6 +798,15 @@ export struct DiffLine {
 
 // One app of the settings' notifications: its name, its logo, and
 // whether its notifications come up.
+// One line of a release's notes on the updates page: a category's tag
+// (`kind` 0 Neu, 1 Verbessert, 2 Behoben, 3 Entfernt) or one of its points.
+export struct NoteRow {
+    heading: bool,
+    kind: int,
+    text: string,
+    first: bool,
+}
+
 export struct NoticeApp {
     name: string,
     logo: image,
@@ -836,6 +845,9 @@ export global Prefs {
     // or what this version brought. Empty until a check has answered.
     in property <string> notes-version;
     in property <string> notes;
+    // The notes in their categories (update.rs, `sections`); empty when they
+    // have none, and `notes` shows as plain text.
+    in property <[NoteRow]> note-rows;
 
     // The agents: their rows and a line after a write.
     in property <[AgentRow]> agents;
@@ -1476,7 +1488,7 @@ component PrefsPanel inherits Rectangle {
                 init => { self.shown = 1; }
                 animate shown { duration: 200ms; easing: ease-out; }
                 opacity: self.shown;
-                HorizontalLayout {
+                if Prefs.note-rows.length == 0 : HorizontalLayout {
                     padding: 14px;
                     Text {
                         text: Prefs.notes;
@@ -1485,6 +1497,60 @@ component PrefsPanel inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
+                // Each category a coloured tag (the island's colours: Neu
+                // blue, Verbessert grey, Behoben green, Entfernt red), its
+                // points under it; a fine line between the categories.
+                for row in Prefs.note-rows : VerticalLayout {
+                    property <color> tint: row.kind == 0 ? #3b9eff : row.kind == 2 ? #86efac
+                        : row.kind == 3 ? #ff8a84 : #c9ccd2;
+                    if row.heading && !row.first : Rectangle {
+                        height: 1px;
+                        background: #24272d;
+                    }
+                    if row.heading : HorizontalLayout {
+                        padding-left: 14px;
+                        padding-top: row.first ? 12px : 14px;
+                        padding-bottom: 6px;
+                        alignment: start;
+                        Rectangle {
+                            border-radius: 6px;
+                            background: tint.with-alpha(0.14);
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                padding-top: 3px;
+                                padding-bottom: 3px;
+                                Text {
+                                    text: row.kind == 0 ? "NEU" : row.kind == 1 ? "VERBESSERT"
+                                        : row.kind == 2 ? "BEHOBEN" : "ENTFERNT";
+                                    color: tint;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    letter-spacing: 0.8px;
+                                }
+                            }
+                        }
+                    }
+                    if !row.heading : HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+                        Text {
+                            text: "•";
+                            color: #6b7079;
+                            font-size: 13px;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.text;
+                            color: #e4e6ea;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if Prefs.note-rows.length > 0 : Rectangle { height: 6px; }
             }
         }
 

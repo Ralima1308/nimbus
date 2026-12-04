@@ -139,6 +139,49 @@ fn fetch(release: &Release) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
+/// A release's notes in their categories, as every release writes them:
+/// a heading line ("Neu", "Verbessert", "Behoben", "Entfernt", with or
+/// without a colon or "## "), then its points, each on a line of its own
+/// starting with "- ". Empty when the notes have no such heading: they show
+/// as plain text then.
+pub fn sections(notes: &str) -> Vec<(Kind, Vec<String>)> {
+    let mut out: Vec<(Kind, Vec<String>)> = Vec::new();
+    for line in notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let head = line.trim_start_matches('#').trim().trim_end_matches(':').trim();
+        if let Some(kind) = Kind::from_heading(head) {
+            out.push((kind, Vec::new()));
+        } else if let Some((_, points)) = out.last_mut() {
+            let point = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+            points.push(point.trim().to_string());
+        } else {
+            return Vec::new();
+        }
+    }
+    out.retain(|(_, points)| !points.is_empty());
+    out
+}
+
+/// A category of a release's notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    New,
+    Improved,
+    Fixed,
+    Removed,
+}
+
+impl Kind {
+    fn from_heading(head: &str) -> Option<Self> {
+        match head.to_lowercase().as_str() {
+            "neu" => Some(Kind::New),
+            "verbessert" => Some(Kind::Improved),
+            "behoben" => Some(Kind::Fixed),
+            "entfernt" => Some(Kind::Removed),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +230,25 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), release.size);
         std::fs::remove_file(path).unwrap();
         assert_eq!(check().unwrap().update, None, "this build is the newest");
+    }
+
+    #[test]
+    fn notes_come_in_their_categories() {
+        let notes = "Neu\r\n- Patch Notes\r\n- Seitenleiste\r\n\r\n## Behoben:\r\n- Spotify-Box\r\nEntfernt\r\n";
+        assert_eq!(
+            sections(notes),
+            vec![
+                (Kind::New, vec!["Patch Notes".to_string(), "Seitenleiste".to_string()]),
+                (Kind::Fixed, vec!["Spotify-Box".to_string()]),
+            ],
+            "an empty category goes"
+        );
+    }
+
+    #[test]
+    fn notes_without_categories_stay_plain_text() {
+        assert!(sections("Die Einstellungen springen nicht mehr.").is_empty());
+        assert!(sections("").is_empty());
     }
 
     #[test]
