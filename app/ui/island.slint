@@ -805,6 +805,8 @@ export struct NoteRow {
     kind: int,
     text: string,
     first: bool,
+    // The last point of its category: as much room under it as over the tag.
+    last: bool,
 }
 
 export struct NoticeApp {
@@ -1509,7 +1511,7 @@ component PrefsPanel inherits Rectangle {
                     }
                     if row.heading : HorizontalLayout {
                         padding-left: 14px;
-                        padding-top: row.first ? 12px : 14px;
+                        padding-top: 12px;
                         padding-bottom: 6px;
                         alignment: start;
                         Rectangle {
@@ -1534,7 +1536,9 @@ component PrefsPanel inherits Rectangle {
                     if !row.heading : HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 14px;
-                        padding-bottom: 6px;
+                        // 8 px: the line's own room under its letters makes 12
+                        // to the eye, as the 12 px from the line to the tag.
+                        padding-bottom: row.last ? 8px : 6px;
                         spacing: 8px;
                         Text {
                             text: "•";
@@ -1550,7 +1554,7 @@ component PrefsPanel inherits Rectangle {
                         }
                     }
                 }
-                if Prefs.note-rows.length > 0 : Rectangle { height: 6px; }
+
             }
         }
 

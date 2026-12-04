@@ -367,8 +367,15 @@ fn note_rows(notes: &str) -> ModelRc<NoteRow> {
             update::Kind::Fixed => 2,
             update::Kind::Removed => 3,
         };
-        rows.push(NoteRow { heading: true, kind, text: "".into(), first: i == 0 });
-        rows.extend(points.into_iter().map(|p| NoteRow { heading: false, kind, text: p.into(), first: false }));
+        rows.push(NoteRow { heading: true, kind, text: "".into(), first: i == 0, last: false });
+        let count = points.len();
+        rows.extend(points.into_iter().enumerate().map(|(j, p)| NoteRow {
+            heading: false,
+            kind,
+            text: p.into(),
+            first: false,
+            last: j + 1 == count,
+        }));
     }
     ModelRc::new(VecModel::from(rows))
 }
