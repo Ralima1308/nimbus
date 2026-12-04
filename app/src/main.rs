@@ -333,32 +333,19 @@ fn check_updates(ui: &Island, offer: bool) {
     let _ = std::thread::Builder::new().name("nimbus-update".into()).spawn(move || {
         let found = update::check();
         let _ = weak.upgrade_in_event_loop(move |ui| match found {
-            Ok(Some(release)) => {
-                log::line(format!("update: {} is out (this is {})", release.version, update::current()));
-                let version = release.version.clone();
-                UPDATE_RELEASE.set(Some(release));
-                set_update(UpdateState::Available);
-                if offer {
-                    let app_id = "nimbus:update".to_string();
-                    if let Some(logo) = own_logo() {
-                        LOGOS.with_borrow_mut(|l| l.insert(app_id.clone(), logo));
+            Ok(latest) => {
+                // The newest release's notes on the updates page: what the
+                // update brings, or what this version brought.
+                let prefs = ui.global::<Prefs>();
+                prefs.set_notes_version(latest.version.into());
+                prefs.set_notes(latest.notes.into());
+                match latest.update {
+                    Some(release) => offer_update(&ui, release, offer),
+                    None => {
+                        log::line(format!("update: {} is the newest", update::current()));
+                        set_update(UpdateState::Current);
                     }
-                    let notice = state::Notice {
-                        app_id,
-                        app: "Nimbus".into(),
-                        title: format!("Nimbus {version} ist da"),
-                        body: format!("Installiert ist {}", update::current()),
-                        action: Some(state::NoticeAction::Update(version)),
-                    };
-                    act(&ui, |m, now| {
-                        m.on_update(notice, now);
-                        vec![]
-                    });
                 }
-            }
-            Ok(None) => {
-                log::line(format!("update: {} is the newest", update::current()));
-                set_update(UpdateState::Current);
             }
             Err(err) => {
                 log::line(format!("update: check failed: {err}"));
@@ -366,6 +353,32 @@ fn check_updates(ui: &Island, offer: bool) {
             }
         });
     });
+}
+
+/// A newer release: the updates page offers it, and after a start (`offer`)
+/// its card with "Später" and "Aktualisieren" comes up.
+fn offer_update(ui: &Island, release: update::Release, offer: bool) {
+    log::line(format!("update: {} is out (this is {})", release.version, update::current()));
+    let version = release.version.clone();
+    UPDATE_RELEASE.set(Some(release));
+    set_update(UpdateState::Available);
+    if offer {
+        let app_id = "nimbus:update".to_string();
+        if let Some(logo) = own_logo() {
+            LOGOS.with_borrow_mut(|l| l.insert(app_id.clone(), logo));
+        }
+        let notice = state::Notice {
+            app_id,
+            app: "Nimbus".into(),
+            title: format!("Nimbus {version} ist da"),
+            body: format!("Installiert ist {}", update::current()),
+            action: Some(state::NoticeAction::Update(version)),
+        };
+        act(ui, |m, now| {
+            m.on_update(notice, now);
+            vec![]
+        });
+    }
 }
 
 /// Fetches the newer release's installer and starts it; it stops this Nimbus

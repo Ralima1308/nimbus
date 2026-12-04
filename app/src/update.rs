@@ -43,13 +43,28 @@ pub fn newer(candidate: &str, than: &str) -> bool {
     }
 }
 
-/// The newest release from GitHub's answer, if it is newer than `than` and
-/// has an installer.
-fn release_from(json: &str, than: &str) -> Result<Option<Release>, String> {
+/// The newest release on GitHub: its version and notes, and the update to
+/// it when it is newer than this build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Latest {
+    pub version: String,
+    /// What the release says is new, as written when it was released.
+    pub notes: String,
+    pub update: Option<Release>,
+}
+
+/// The newest release from GitHub's answer; an update when it is newer than
+/// `than` and has an installer.
+fn release_from(json: &str, than: &str) -> Result<Latest, String> {
     let value: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("unreadable answer: {e}"))?;
     let tag = value["tag_name"].as_str().ok_or("no tag in the answer")?;
+    let mut latest = Latest {
+        version: tag.trim_start_matches('v').to_string(),
+        notes: value["body"].as_str().unwrap_or("").trim().to_string(),
+        update: None,
+    };
     if !newer(tag, than) {
-        return Ok(None);
+        return Ok(latest);
     }
     let asset = value["assets"]
         .as_array()
@@ -57,11 +72,12 @@ fn release_from(json: &str, than: &str) -> Result<Option<Release>, String> {
             assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(SETUP_SUFFIX)))
         })
         .ok_or("the release has no installer")?;
-    Ok(Some(Release {
-        version: tag.trim_start_matches('v').to_string(),
+    latest.update = Some(Release {
+        version: latest.version.clone(),
         url: asset["browser_download_url"].as_str().ok_or("no download address")?.to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
-    }))
+    });
+    Ok(latest)
 }
 
 fn client() -> windows::core::Result<HttpClient> {
@@ -76,12 +92,12 @@ fn client() -> windows::core::Result<HttpClient> {
     Ok(client)
 }
 
-/// Asks GitHub for the newest release: Some when it is newer than this build.
-pub fn check() -> Result<Option<Release>, String> {
+/// Asks GitHub for the newest release, an update when it is newer than this build.
+pub fn check() -> Result<Latest, String> {
     newest_after(current())
 }
 
-fn newest_after(than: &str) -> Result<Option<Release>, String> {
+fn newest_after(than: &str) -> Result<Latest, String> {
     let client = client().map_err(|e| format!("no web client: {e}"))?;
     let uri = Uri::CreateUri(&HSTRING::from(LATEST)).map_err(|e| e.to_string())?;
     let json = client
@@ -139,20 +155,26 @@ mod tests {
 
     #[test]
     fn a_newer_release_brings_its_installer() {
-        let json = r#"{"tag_name":"v0.3.20","assets":[
+        let json = r#"{"tag_name":"v0.3.20","body":" Neu: X.  ","assets":[
             {"name":"notes.txt","browser_download_url":"https://x/notes.txt","size":3},
             {"name":"Nimbus_0.3.20_x64-setup.exe","browser_download_url":"https://x/setup.exe","size":9000}]}"#;
         assert_eq!(
             release_from(json, "0.3.19").unwrap(),
-            Some(Release { version: "0.3.20".into(), url: "https://x/setup.exe".into(), size: 9000 })
+            Latest {
+                version: "0.3.20".into(),
+                notes: "Neu: X.".into(),
+                update: Some(Release { version: "0.3.20".into(), url: "https://x/setup.exe".into(), size: 9000 }),
+            }
         );
     }
 
     #[test]
     fn the_same_or_an_older_release_is_no_update() {
-        let json = r#"{"tag_name":"v0.3.19","assets":[]}"#;
-        assert_eq!(release_from(json, "0.3.19").unwrap(), None);
-        assert_eq!(release_from(json, "0.3.20").unwrap(), None);
+        let json = r#"{"tag_name":"v0.3.19","body":"Neu: Y.","assets":[]}"#;
+        let latest = release_from(json, "0.3.19").unwrap();
+        assert_eq!(latest.update, None);
+        assert_eq!((latest.version.as_str(), latest.notes.as_str()), ("0.3.19", "Neu: Y."), "its notes all the same");
+        assert_eq!(release_from(json, "0.3.20").unwrap().update, None);
     }
 
     /// Against GitHub itself: the newest release is found and its installer
@@ -160,11 +182,11 @@ mod tests {
     #[test]
     #[ignore]
     fn live_the_newest_release_comes_down_whole() {
-        let release = newest_after("0.0.1").unwrap().expect("a release");
+        let release = newest_after("0.0.1").unwrap().update.expect("a release");
         let path = fetch(&release).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), release.size);
         std::fs::remove_file(path).unwrap();
-        assert_eq!(check().unwrap(), None, "this build is the newest");
+        assert_eq!(check().unwrap().update, None, "this build is the newest");
     }
 
     #[test]

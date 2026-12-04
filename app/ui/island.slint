@@ -832,6 +832,10 @@ export global Prefs {
     in property <string> update-error;
     callback update-check();
     callback update-install();
+    // The newest release's notes, from the same check: what an update brings,
+    // or what this version brought. Empty until a check has answered.
+    in property <string> notes-version;
+    in property <string> notes;
 
     // The agents: their rows and a line after a write.
     in property <[AgentRow]> agents;
@@ -1461,6 +1465,24 @@ component PrefsPanel inherits Rectangle {
                                 Prefs.update-check();
                             }
                         }
+                    }
+                }
+            }
+            if Prefs.notes != "" : Rectangle { height: 6px; }
+            if Prefs.notes != "" : SectionTitle { text: "NEU IN " + Prefs.notes-version; }
+            if Prefs.notes != "" : Section {
+                // Fades in once the check has answered, as everything does.
+                property <float> shown: 0;
+                init => { self.shown = 1; }
+                animate shown { duration: 200ms; easing: ease-out; }
+                opacity: self.shown;
+                HorizontalLayout {
+                    padding: 14px;
+                    Text {
+                        text: Prefs.notes;
+                        color: #c9ccd2;
+                        font-size: 13px;
+                        wrap: word-wrap;
                     }
                 }
             }
