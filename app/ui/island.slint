@@ -1509,10 +1509,13 @@ component PrefsPanel inherits Rectangle {
                         height: 1px;
                         background: #24272d;
                     }
+                    // The tag 12 px from the line over it, the box's side and
+                    // the text under it (9 px: the next line's own room over
+                    // its letters makes the rest).
                     if row.heading : HorizontalLayout {
-                        padding-left: 14px;
+                        padding-left: 12px;
                         padding-top: 12px;
-                        padding-bottom: 6px;
+                        padding-bottom: 9px;
                         alignment: start;
                         Rectangle {
                             border-radius: 6px;
@@ -1534,7 +1537,7 @@ component PrefsPanel inherits Rectangle {
                         }
                     }
                     if !row.heading : HorizontalLayout {
-                        padding-left: 16px;
+                        padding-left: 14px;
                         padding-right: 14px;
                         // 8 px: the line's own room under its letters makes 12
                         // to the eye, as the 12 px from the line to the tag.
