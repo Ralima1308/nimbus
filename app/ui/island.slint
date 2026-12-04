@@ -809,7 +809,7 @@ export struct NoticeApp {
 // else goes, and only the settings stand). main.rs keeps this global.
 export global Prefs {
     // The page the sidebar shows: 0 general, 1 island, 2 notifications,
-    // 3 shortcuts, 4 agents.
+    // 3 shortcuts, 4 agents, 5 updates.
     in-out property <int> page;
 
     in-out property <bool> clock24: true;
@@ -1016,8 +1016,9 @@ component PrefsPanel inherits Rectangle {
     // change (the owner, 2026-12-04: "dynamisch aufklappen").
     property <length> page-h: Prefs.preview-open ? 1000px
         : Prefs.page == 0 ? p0.wanted : Prefs.page == 1 ? p1.wanted
-        : Prefs.page == 2 ? p2.wanted : Prefs.page == 3 ? p3.wanted : p4.wanted;
-    out property <length> wanted-h: 44px + max(5 * 34px, root.page-h) + 12px;
+        : Prefs.page == 2 ? p2.wanted : Prefs.page == 3 ? p3.wanted
+        : Prefs.page == 4 ? p4.wanted : p5.wanted;
+    out property <length> wanted-h: 44px + max(6 * 34px + 11px, root.page-h) + 12px;
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -1074,7 +1075,8 @@ component PrefsPanel inherits Rectangle {
         width: 156px;
         height: parent.height - 44px - 12px;
         Rectangle {
-            y: Prefs.page * 34px;
+            // Updates stand apart, under a line at the end.
+            y: Prefs.page * 34px + (Prefs.page == 5 ? 11px : 0);
             height: 32px;
             border-radius: 8px;
             background: #26292f;
@@ -1086,7 +1088,6 @@ component PrefsPanel inherits Rectangle {
             SideItem {
                 index: 0;
                 label: "Allgemein";
-                dot: Prefs.update-state == 3;
                 Gear {
                     width: 100%;
                     height: 100%;
@@ -1180,6 +1181,43 @@ component PrefsPanel inherits Rectangle {
                     commands: "M7 9L10 12L7 15M12.5 15H17";
                 }
             }
+            Rectangle {
+                height: 9px;
+                Rectangle {
+                    x: 10px;
+                    y: 4px;
+                    width: parent.width - 20px;
+                    height: 1px;
+                    background: #24272d;
+                }
+            }
+            SideItem {
+                index: 5;
+                label: "Updates";
+                // A newer Nimbus waits: the blue dot, as on the gear.
+                dot: Prefs.update-state == 3;
+                // An arrow down in a filled circle (iOS's
+                // arrow.down.circle.fill in spirit).
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: root.ink;
+                    commands: "M21.5 12A9.5 9.5 0 1 1 2.5 12A9.5 9.5 0 1 1 21.5 12Z";
+                }
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Prefs.page == 5 ? #26292f : black;
+                    stroke-width: 1.9px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M12 7V16.5M8 12.8L12 16.8L16 12.8";
+                }
+            }
         }
     }
 
@@ -1203,43 +1241,6 @@ component PrefsPanel inherits Rectangle {
                     last: true;
                     checked <=> Prefs.clock24;
                     toggled(on) => { Prefs.clock24-toggled(on); }
-                }
-            }
-            Rectangle { height: 6px; }
-            SectionTitle { text: "UPDATES"; }
-            Section {
-                SettingRow {
-                    label: "Nimbus " + Prefs.app-version;
-                    last: true;
-                    // One button that says where the check stands (the
-                    // owner, 2026-12-02: no word beside it, the button's
-                    // own text changes). As wide in every state, so it
-                    // never jumps; its colour crossfades.
-                    Pill {
-                        width: 190px;
-                        x: parent.width - self.width - 12px;
-                        y: (parent.height - self.height) / 2;
-                        size: 12px;
-                        text: Prefs.update-state == 1 ? "Suche ..."
-                            : Prefs.update-state == 2 ? "Aktuell"
-                            : Prefs.update-state == 3 ? "Auf " + Prefs.update-version + " aktualisieren"
-                            : Prefs.update-state == 4 ? "Wird geladen ..."
-                            : Prefs.update-state == 5 ? Prefs.update-error
-                            : "Nach Updates suchen";
-                        fill: Prefs.update-state == 3 ? #3b9eff : #26292f;
-                        ink: Prefs.update-state == 3 ? #0b0c0e
-                            : Prefs.update-state == 2 ? #86efac
-                            : Prefs.update-state == 5 ? #ff8a84 : #c9ccd2;
-                        strong: Prefs.update-state == 3;
-                        enabled: Prefs.update-state != 1 && Prefs.update-state != 4;
-                        clicked => {
-                            if Prefs.update-state == 3 {
-                                Prefs.update-install();
-                            } else {
-                                Prefs.update-check();
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1423,6 +1424,45 @@ component PrefsPanel inherits Rectangle {
                 color: #858a93;
                 font-size: 12px;
                 wrap: word-wrap;
+            }
+        }
+
+        p5 := PrefsPage {
+            index: 5;
+            Section {
+                SettingRow {
+                    label: "Nimbus " + Prefs.app-version;
+                    last: true;
+                    // One button that says where the check stands (the
+                    // owner, 2026-12-02: no word beside it, the button's
+                    // own text changes). As wide in every state, so it
+                    // never jumps; its colour crossfades.
+                    Pill {
+                        width: 190px;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        size: 12px;
+                        text: Prefs.update-state == 1 ? "Suche ..."
+                            : Prefs.update-state == 2 ? "Aktuell"
+                            : Prefs.update-state == 3 ? "Auf " + Prefs.update-version + " aktualisieren"
+                            : Prefs.update-state == 4 ? "Wird geladen ..."
+                            : Prefs.update-state == 5 ? Prefs.update-error
+                            : "Nach Updates suchen";
+                        fill: Prefs.update-state == 3 ? #3b9eff : #26292f;
+                        ink: Prefs.update-state == 3 ? #0b0c0e
+                            : Prefs.update-state == 2 ? #86efac
+                            : Prefs.update-state == 5 ? #ff8a84 : #c9ccd2;
+                        strong: Prefs.update-state == 3;
+                        enabled: Prefs.update-state != 1 && Prefs.update-state != 4;
+                        clicked => {
+                            if Prefs.update-state == 3 {
+                                Prefs.update-install();
+                            } else {
+                                Prefs.update-check();
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1784,7 +1824,11 @@ export component Island inherits Window {
     in property <bool> reduce-motion;
     // The open island's height, also for the pointer poll in main.rs.
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    out property <length> open-h: root.settings ? root.settings-h : 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
+    out property <length> open-h: root.settings ? root.settings-h : root.content-h;
+    // The open island's height for what stands under the settings: Spotify's
+    // panel stays as tall as the card beside it while the island grows to the
+    // settings (the owner, 2026-12-04: it stretched, the session's box did not).
+    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
 
     // Opening and folding: the island's size and corners and the orb head
     // for these, and main.rs moves them there frame by frame (motion::Shape):
@@ -1978,7 +2022,7 @@ export component Island inherits Window {
         if root.music : Rectangle {
             visible: root.bar-in > 0;
             x: 12px;
-            y: root.island-h - 12px - 44px + (1 - root.bar-in) * root.music-slide;
+            y: min(root.island-h, root.content-h) - 12px - 44px + (1 - root.bar-in) * root.music-slide;
             width: min(root.inner-w, root.island-w - 24px);
             height: 44px;
             border-radius: 10px;
@@ -2080,7 +2124,7 @@ export component Island inherits Window {
             x: 12px + root.inner-w - root.side-w + (1 - root.side-in) * root.music-slide;
             y: 42px;
             width: root.side-w;
-            height: max(0, root.island-h - 12px - 42px);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px);
             border-radius: 10px;
             clip: true;
             background: #141518;
@@ -2378,7 +2422,7 @@ export component Island inherits Window {
             width: min(root.place-w, root.island-w - 24px);
             // Room for the bar as far as it has come in: a card going as the
             // island folds keeps its whole place, the bar not coming back.
-            height: max(0, root.island-h - 12px - 42px - 52px * root.bar-in);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in);
             border-radius: 10px;
             clip: true;
 

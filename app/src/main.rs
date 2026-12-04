@@ -928,6 +928,10 @@ fn show_settings(ui: &Island, toggle: bool) {
     window.set_agents_note("".into());
     show_agents(&window);
     show_notice_apps(&window);
+    // The gear's blue dot leads to the update.
+    if UPDATE.with_borrow(|u| *u == UpdateState::Available) {
+        window.set_page(5);
+    }
     // Closed, they show the overview, not do not disturb's card again.
     DND_CARD.set(Some(false));
     act(ui, |m, _| {
