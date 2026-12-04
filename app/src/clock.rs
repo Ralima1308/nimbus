@@ -1,4 +1,4 @@
-// The folded island's clock: the local time in 24 hours, or 12 with AM/PM as
+// The folded island's clock, and the open idle island's date: the local time in 24 hours, or 12 with AM/PM as
 // the settings say, woken once a minute just after it turns.
 
 use std::time::Duration;
@@ -27,6 +27,25 @@ pub fn until_next_minute(second: u16, millis: u16) -> Duration {
     Duration::from_secs(60) - into + Duration::from_millis(50)
 }
 
+const WEEKDAYS: [&str; 7] = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
+const MONTHS: [&str; 12] = [
+    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember",
+];
+
+/// "Donnerstag, 4. Dezember": `weekday` from 0 (Sunday), `month` from 1.
+pub fn date(weekday: u16, day: u16, month: u16) -> String {
+    let weekday = WEEKDAYS[usize::from(weekday % 7)];
+    let month = MONTHS[usize::from(month.clamp(1, 12) - 1)];
+    format!("{weekday}, {day}. {month}")
+}
+
+/// Today's date, as `date` writes it.
+pub fn today() -> String {
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    date(t.wDayOfWeek, t.wDay, t.wMonth)
+}
+
 /// The time now, and how long until the next minute.
 pub fn now(h24: bool) -> (String, Duration) {
     let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
@@ -37,6 +56,13 @@ pub fn now(h24: bool) -> (String, Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_date_names_the_weekday_and_the_month() {
+        assert_eq!(date(4, 4, 12), "Donnerstag, 4. Dezember");
+        assert_eq!(date(0, 1, 3), "Sonntag, 1. März");
+        assert_eq!(date(6, 31, 1), "Samstag, 31. Januar");
+    }
 
     #[test]
     fn the_time_has_two_digits_each() {

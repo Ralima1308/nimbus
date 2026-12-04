@@ -912,6 +912,8 @@ export component Island inherits Window {
     // expanded island grows with its content). main.rs decides it: only as
     // the island opens, never shrinking an open island from under the pointer.
     in property <bool> calm;
+    // Today, beside the orb in the calm card: "Donnerstag, 4. Dezember".
+    in property <string> today;
     // With only a song (no session) the empty card goes too: the island is
     // the button row and Spotify's bar, 98 px (the owner, 2026-12-01).
     property <bool> only-music: root.calm && root.music;
@@ -1754,7 +1756,20 @@ export component Island inherits Window {
                     reach: parent.width / 2;
                 }
 
-                // No session: the card stays empty, only the orb beside it.
+                // No session: today's date beside the orb (the owner,
+                // 2026-12-04: the island opens when nothing runs, and shows
+                // the date then).
+                if root.ov-who == "" : Text {
+                    x: 100px;
+                    width: parent.width - 118px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: root.today;
+                    color: #f5f6f8;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
                 if root.ov-who != "" : Rectangle {
                     x: 100px;
                     y: 18px;

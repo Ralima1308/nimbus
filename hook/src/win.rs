@@ -111,3 +111,62 @@ unsafe fn token_sid(process: HANDLE) -> Option<String> {
         sid
     }
 }
+
+/// Programs that only start the relay on the agent's behalf: the shell a hook
+/// command runs in (Claude Code may use Git Bash, Codex `cmd /C`).
+const SHELLS: &[&str] = &["cmd.exe", "bash.exe", "sh.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
+
+/// The agent that ran this hook: the first process above the relay that is not
+/// a shell. None when the process list cannot be read.
+pub fn agent_pid() -> Option<u32> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut processes = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+        processes.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    agent_among(&processes, std::process::id())
+}
+
+/// `agent_pid` on a process list of (pid, parent, exe name), from `me` up.
+pub fn agent_among(processes: &[(u32, u32, String)], me: u32) -> Option<u32> {
+    let parent_of = |pid: u32| processes.iter().find(|p| p.0 == pid);
+    let mut at = parent_of(me)?.1;
+    // A parent's pid can be reused after it exited: a few steps at most.
+    for _ in 0..8 {
+        let (pid, parent, name) = parent_of(at)?;
+        if !SHELLS.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+            return Some(*pid);
+        }
+        at = *parent;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_is_the_first_process_above_the_shells() {
+        let list = |rows: &[(u32, u32, &str)]| rows.iter().map(|(a, b, c)| (*a, *b, c.to_string())).collect::<Vec<_>>();
+        let tree = list(&[(1, 0, "Claude.exe"), (2, 1, "claude.exe"), (3, 2, "bash.exe"), (4, 3, "nimbus-hook.exe")]);
+        assert_eq!(agent_among(&tree, 4), Some(2));
+        let direct = list(&[(2, 1, "codex.exe"), (4, 2, "nimbus-hook.exe")]);
+        assert_eq!(agent_among(&direct, 4), Some(2));
+        let orphan = list(&[(4, 9, "nimbus-hook.exe")]);
+        assert_eq!(agent_among(&orphan, 4), None);
+    }
+}
