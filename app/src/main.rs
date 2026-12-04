@@ -1450,11 +1450,56 @@ fn watch_foreground() {
 /// Measured with Fortnite in windowed full screen: busy the whole time it was
 /// in front; its pointer was hidden only a third of the time and never
 /// clipped, so neither of those tells a game.
+///
+/// Busy alone is not enough: Windows says it while any window anywhere is in
+/// full screen, also a Remote Desktop on the second screen behind the
+/// Explorer (the owner, 2026-12-04: the island would not open). So the
+/// window in front must be that full-screen window itself, on the island's
+/// screen; and a Remote Desktop is work, never a game.
 fn game_in_front() -> bool {
-    notification_state().is_some_and(|state| {
-        use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
-        matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
-    })
+    use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    match notification_state() {
+        Some(QUNS_PRESENTATION_MODE) => true,
+        Some(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN) => full_screen_in_front(),
+        _ => false,
+    }
+}
+
+/// The window in front fills the island's screen and is no Remote Desktop.
+fn full_screen_in_front() -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowRect, GetWindowThreadProcessId};
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_null() || front == unsafe { GetShellWindow() } {
+        return false;
+    }
+    let island = HWND.get() as windows_sys::Win32::Foundation::HWND;
+    let screen = unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) };
+    if !island.is_null() && screen != unsafe { MonitorFromWindow(island, MONITOR_DEFAULTTONEAREST) } {
+        return false;
+    }
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..unsafe { std::mem::zeroed() } };
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetMonitorInfoW(screen, &mut info) } == 0 || unsafe { GetWindowRect(front, &mut rect) } == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(front, &mut pid) };
+    let exe = capture::exe_path(pid).unwrap_or_default();
+    let m = info.rcMonitor;
+    covers([rect.left, rect.top, rect.right, rect.bottom], [m.left, m.top, m.right, m.bottom]) && !remote_desktop(&exe)
+}
+
+/// A window's rectangle covers the whole screen's (left, top, right, bottom).
+fn covers(window: [i32; 4], screen: [i32; 4]) -> bool {
+    window[0] <= screen[0] && window[1] <= screen[1] && window[2] >= screen[2] && window[3] >= screen[3]
+}
+
+/// Remote Desktop's clients: the classic one and the Windows App's.
+fn remote_desktop(exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(name.as_str(), "mstsc.exe" | "msrdc.exe")
 }
 
 /// What Windows says of the user's state for notifications (QUNS_*), for
@@ -2257,5 +2302,27 @@ mod one_line_tests {
         assert_eq!(one_line("\n  cargo test  \n"), "cargo test");
         assert_eq!(one_line("cargo test"), "cargo test");
         assert_eq!(one_line(""), "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_covers_its_screen_only_whole() {
+        let screen = [0, 0, 1920, 1080];
+        assert!(covers([0, 0, 1920, 1080], screen));
+        assert!(covers([-8, -8, 1928, 1088], screen), "a maximised frame overhangs");
+        assert!(!covers([0, 0, 1920, 1040], screen), "the taskbar shows");
+        assert!(!covers([1920, 0, 3840, 1080], screen), "the other screen");
+    }
+
+    #[test]
+    fn a_remote_desktop_is_no_game() {
+        assert!(remote_desktop(r"C:\Windows\System32\mstsc.exe"));
+        assert!(remote_desktop(r"C:\Program Files\WindowsApps\x\MSRDC.EXE"));
+        assert!(!remote_desktop(r"C:\Games\FortniteClient-Win64-Shipping.exe"));
+        assert!(!remote_desktop(""));
     }
 }
