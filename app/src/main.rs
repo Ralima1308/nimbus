@@ -91,13 +91,11 @@ thread_local! {
     static CONFIG: RefCell<settings::Settings> = RefCell::new(settings::Settings::default());
     /// Whether another app holds the note's and do not disturb's shortcuts.
     static TAKEN: Cell<[bool; 3]> = const { Cell::new([false; 3]) };
-    /// The settings window, made once and shown from the tray.
-    static SETTINGS: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
-    /// Updates as the settings window shows them (update.rs): where the
+    /// Updates as the settings show them (update.rs): where the
     /// check stands, and the newer release once one is known.
     static UPDATE: RefCell<UpdateState> = const { RefCell::new(UpdateState::Idle) };
     static UPDATE_RELEASE: RefCell<Option<update::Release>> = const { RefCell::new(None) };
-    /// The change the settings window shows: for which agent, installing or
+    /// The change the settings show: for which agent, installing or
     /// removing, and the fingerprint it was computed from.
     static PREVIEW: RefCell<Option<(agents::Agent, bool, String)>> = const { RefCell::new(None) };
     /// Turns the clock over just after each minute.
@@ -127,9 +125,11 @@ thread_local! {
     static CELLS: [Rc<VecModel<ClockCell>>; 2] = [Rc::new(VecModel::default()), Rc::new(VecModel::default())];
     /// The island's window, for taking and giving back the keyboard.
     static HWND: Cell<isize> = const { Cell::new(0) };
-    /// The window takes the keyboard for the open note, and whether it has
-    /// had it since: a click elsewhere then closes the note.
+    /// The window takes the keyboard for the open note or settings, and
+    /// whether it has had it since: a click elsewhere then closes the note.
     static NOTE_KEYS: Cell<bool> = const { Cell::new(false) };
+    /// The note is open, as last shown: it is saved as it goes.
+    static NOTE_SHOWN: Cell<bool> = const { Cell::new(false) };
     static NOTE_HAD_FOCUS: Cell<bool> = const { Cell::new(false) };
     /// The window that had the keyboard before the note took it, to have it
     /// back when the note closes (as the search bar does).
@@ -287,8 +287,8 @@ enum UpdateState {
     Failed(String),
 }
 
-/// The settings window's update row as `UPDATE` has it.
-fn show_update(window: &SettingsWindow) {
+/// The settings' update row as `UPDATE` has it.
+fn show_update(window: &Prefs) {
     let (state, error) = match UPDATE.with_borrow(|u| u.clone()) {
         UpdateState::Idle => (0, String::new()),
         UpdateState::Checking => (1, String::new()),
@@ -306,7 +306,7 @@ fn show_update(window: &SettingsWindow) {
 fn set_update(state: UpdateState) {
     let ready = state == UpdateState::Available;
     UPDATE.set(state);
-    with_settings_window(show_update);
+    with_prefs(show_update);
     if let Some(ui) = ISLAND.with_borrow(|w| w.as_ref().and_then(|w| w.upgrade())) {
         ui.set_update_ready(ready);
     }
@@ -467,10 +467,21 @@ fn on_power(ui: &Island, power: state::Power) {
     });
 }
 
-/// The window takes the keyboard while the note is open (`WS_EX_NOACTIVATE`
-/// off, brought forward) and gives it back after, saving the note.
+/// The window takes the keyboard while the note or the settings are open
+/// (`WS_EX_NOACTIVATE` off, brought forward) and gives it back after. The
+/// note is saved as it goes.
 fn sync_note(ui: &Island) {
-    let open = MODEL.with_borrow(|m| m.note_open());
+    let (note, settings) = MODEL.with_borrow(|m| (m.note_open(), m.settings_open()));
+    if NOTE_SHOWN.replace(note) && !note {
+        NOTE_SAVE.with(|t| t.stop());
+        save_note(ui);
+    }
+    // A shortcut that records lets go when the settings go.
+    if !settings && ui.global::<Prefs>().get_recording() != 0 {
+        ui.global::<Prefs>().invoke_cancel_record();
+    }
+    ui.set_settings(settings);
+    let open = note || settings;
     if open != NOTE_KEYS.get() {
         NOTE_KEYS.set(open);
         NOTE_HAD_FOCUS.set(false);
@@ -479,12 +490,9 @@ fn sync_note(ui: &Island) {
         if open {
             let previous = unsafe { GetForegroundWindow() } as isize;
             NOTE_PREVIOUS.set(if previous == HWND.get() { 0 } else { previous });
-            take_keyboard(island, "note");
-            ui.set_note_focus_asked(ui.get_note_focus_asked() + 1);
+            take_keyboard(island, if note { "note" } else { "settings" });
         }
         if !open {
-            NOTE_SAVE.with(|t| t.stop());
-            save_note(ui);
             // Closed with Esc or its key, the island still has the keyboard:
             // it goes back to the window that had it. Otherwise the island
             // stayed in front, and the next opening found it there already,
@@ -499,7 +507,10 @@ fn sync_note(ui: &Island) {
             }
         }
     }
-    ui.set_note_open(open);
+    if note && !ui.get_note_open() {
+        ui.set_note_focus_asked(ui.get_note_focus_asked() + 1);
+    }
+    ui.set_note_open(note);
 }
 
 /// A window comes to the front with the keyboard: the island for the note,
@@ -638,20 +649,9 @@ fn toggle_note(ui: &Island) {
     });
 }
 
-/// The tray icon's pixels as an image, for the windows' icon.
-fn app_icon() -> Image {
-    let bgra = tray::icon_pixels();
-    let rgba: Vec<u8> = bgra.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, 16, 16))
-}
-
-/// The settings window, made on its first use.
-fn settings_window(island: &Island) -> Option<SettingsWindow> {
-    SETTINGS.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let window = SettingsWindow::new().ok()?;
-            window.global::<Motion>().set_still(!motion_effects());
-            window.set_app_icon(app_icon());
+/// The settings in the island (`Prefs`), wired once at the start.
+fn wire_prefs(island: &Island) {
+            let window = island.global::<Prefs>();
             window.set_clock24(CLOCK24.get());
             CONFIG.with_borrow(|c| {
                 window.set_show_capture(c.show_capture);
@@ -676,7 +676,7 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             window.on_agent_preview(|index, install| {
                 let Some(&agent) = agents::ALL.get(index as usize) else { return };
                 let title = format!("{} {}", agent.name(), if install { "einrichten" } else { "entfernen" });
-                with_settings_window(|w| {
+                with_prefs(|w| {
                     w.set_preview_title(title.into());
                     match agent.preview(install) {
                         Ok(plan) => {
@@ -703,11 +703,11 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             });
             window.on_preview_cancel(|| {
                 PREVIEW.set(None);
-                with_settings_window(|w| w.set_preview_open(false));
+                with_prefs(|w| w.set_preview_open(false));
             });
             window.on_preview_write(|| {
                 let Some((agent, install, fingerprint)) = PREVIEW.take() else { return };
-                with_settings_window(|w| match agent.write(install, &fingerprint) {
+                with_prefs(|w| match agent.write(install, &fingerprint) {
                     Ok(_) => {
                         w.set_preview_open(false);
                         w.set_agents_note(if install { agent.after_write() } else { "" }.into());
@@ -719,16 +719,17 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
             window.on_record(|which| {
                 // The old shortcuts let go while a new one is pressed.
                 hotkeys::set(vec![(hotkeys::Key::Note, None), (hotkeys::Key::DoNotDisturb, None), (hotkeys::Key::Search, None)]);
-                with_settings_window(|w| w.set_recording(which));
+                with_prefs(|w| w.set_recording(which));
             });
             window.on_cancel_record(|| {
-                with_settings_window(|w| w.set_recording(0));
+                with_prefs(|w| w.set_recording(0));
                 hotkeys::set(bindings());
             });
             window.on_key_captured(|text, ctrl, alt, shift, win| {
                 let Some(combo) = hotkeys::Combo::from_key_event(&text, ctrl, alt, shift, win) else { return false };
                 // 1 the note, 2 do not disturb, 3 the search bar; one combo serves one.
-                let which = SETTINGS.with_borrow(|s| s.as_ref().map(|w| w.get_recording()).unwrap_or(0));
+                let mut which = 0;
+                with_prefs(|w| which = w.get_recording());
                 let taken_by_other = CONFIG.with_borrow(|c| {
                     [(1, c.note_key), (2, c.dnd_key), (3, c.search_key)].iter().any(|(k, other)| *k != which && *other == combo)
                 });
@@ -743,7 +744,7 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                     }
                     settings::save(c);
                 });
-                with_settings_window(|w| {
+                with_prefs(|w| {
                     w.set_recording(0);
                     show_shortcuts(w);
                 });
@@ -783,26 +784,9 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                     settings::save(c);
                 });
             });
-            let weak = window.as_weak();
-            window.on_autostart_toggled(move |on| {
+            window.on_autostart_toggled(|on| {
                 settings::set_autostart(on);
-                if let Some(w) = weak.upgrade() {
-                    w.set_autostart(settings::autostart());
-                }
-            });
-            let weak = window.as_weak();
-            window.on_drag(move || {
-                if let Some(w) = weak.upgrade() {
-                    w.window().with_winit_window(|winit| {
-                        let _ = winit.drag_window();
-                    });
-                }
-            });
-            let weak = window.as_weak();
-            window.on_close_window(move || {
-                if let Some(w) = weak.upgrade() {
-                    let _ = w.hide();
-                }
+                with_prefs(|w| w.set_autostart(settings::autostart()));
             });
             window.on_notices_toggled(|on| {
                 CONFIG.with_borrow_mut(|c| {
@@ -830,18 +814,12 @@ fn settings_window(island: &Island) -> Option<SettingsWindow> {
                     notifications::ask();
                 }
             });
-            *slot = Some(window);
-        }
-        slot.as_ref().map(|w| w.clone_strong())
-    })
 }
 
-fn with_settings_window(f: impl FnOnce(&SettingsWindow)) {
-    SETTINGS.with_borrow(|s| {
-        if let Some(w) = s.as_ref() {
-            f(w);
-        }
-    });
+fn with_prefs(f: impl FnOnce(&Prefs)) {
+    if let Some(ui) = ISLAND.with_borrow(|w| w.as_ref().and_then(|w| w.upgrade())) {
+        f(&ui.global::<Prefs>());
+    }
 }
 
 /// The preview's diff line by line, each coloured by its leading "+" or "-".
@@ -861,7 +839,7 @@ fn diff_lines(diff: &str) -> ModelRc<DiffLine> {
 }
 
 /// The agents' rows on the settings window.
-fn show_agents(window: &SettingsWindow) {
+fn show_agents(window: &Prefs) {
     let rows: Vec<AgentRow> = agents::ALL
         .iter()
         .map(|a| AgentRow { name: a.name().into(), found: a.found(), installed: a.installed() })
@@ -878,7 +856,7 @@ fn sync_notice_filter() {
 /// The notifications' switch and apps on the settings window: those switched
 /// on at once, all of them once Windows has listed them (about a second, on a
 /// thread of its own). Without the package identity, a warning instead.
-fn show_notice_apps(window: &SettingsWindow) {
+fn show_notice_apps(window: &Prefs) {
     window.set_notices_on(CONFIG.with_borrow(|c| c.notifications));
     window.set_notices_identity(IDENTITY.get());
     if !IDENTITY.get() {
@@ -886,11 +864,11 @@ fn show_notice_apps(window: &SettingsWindow) {
         return;
     }
     set_notice_rows(window, notifications::rows(&CONFIG.with_borrow(|c| c.notification_apps.clone()), Vec::new()));
-    let weak = window.as_weak();
+    let Some(weak) = ISLAND.with_borrow(|w| w.clone()) else { return };
     let spawned = std::thread::Builder::new().name("nimbus-notification-apps".into()).spawn(move || {
         let apps = notifications::apps();
-        let _ = weak.upgrade_in_event_loop(move |w| {
-            set_notice_rows(&w, notifications::rows(&CONFIG.with_borrow(|c| c.notification_apps.clone()), apps));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            set_notice_rows(&ui.global::<Prefs>(), notifications::rows(&CONFIG.with_borrow(|c| c.notification_apps.clone()), apps));
         });
     });
     if let Err(err) = spawned {
@@ -898,7 +876,7 @@ fn show_notice_apps(window: &SettingsWindow) {
     }
 }
 
-fn set_notice_rows(window: &SettingsWindow, rows: Vec<notifications::Row>) {
+fn set_notice_rows(window: &Prefs, rows: Vec<notifications::Row>) {
     let on = CONFIG.with_borrow(|c| c.notification_apps.clone());
     let apps: Vec<NoticeApp> = rows
         .iter()
@@ -913,7 +891,7 @@ fn set_notice_rows(window: &SettingsWindow, rows: Vec<notifications::Row>) {
 }
 
 /// The shortcuts' keys and whether another app holds them, on the settings window.
-fn show_shortcuts(window: &SettingsWindow) {
+fn show_shortcuts(window: &Prefs) {
     CONFIG.with_borrow(|c| {
         window.set_note_keys(c.note_key.label().into());
         window.set_dnd_keys(c.dnd_key.label().into());
@@ -936,24 +914,34 @@ fn bindings() -> Vec<(hotkeys::Key, Option<hotkeys::Combo>)> {
     })
 }
 
-/// "Einstellungen" in the tray, or a double-click on its icon.
-fn show_settings(island: &Island) {
-    let Some(window) = settings_window(island) else { return };
+/// "Einstellungen" in the tray, a double-click on its icon, or the gear:
+/// the island opens on the settings, read anew. The gear closes them again.
+fn show_settings(ui: &Island, toggle: bool) {
+    if MODEL.with_borrow(|m| m.settings_open()) {
+        if toggle {
+            close_settings(ui);
+        }
+        return;
+    }
+    let window = ui.global::<Prefs>();
     window.set_autostart(settings::autostart());
     window.set_agents_note("".into());
     show_agents(&window);
     show_notice_apps(&window);
-    let _ = window.show();
-    window.window().with_winit_window(|w| {
-        // Back from the taskbar if it was down there, then in front with the
-        // keyboard, also when asked from the island, which never has it.
-        w.set_minimized(false);
-        w.focus_window();
-        if let Ok(handle) = w.window_handle() {
-            if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                take_keyboard(h.hwnd.get() as windows_sys::Win32::Foundation::HWND, "settings");
-            }
-        }
+    // Closed, they show the overview, not do not disturb's card again.
+    DND_CARD.set(Some(false));
+    act(ui, |m, _| {
+        m.open_settings();
+        vec![]
+    });
+}
+
+fn close_settings(ui: &Island) {
+    PREVIEW.set(None);
+    ui.global::<Prefs>().set_preview_open(false);
+    act(ui, |m, now| {
+        m.close_settings(now);
+        vec![]
     });
 }
 
@@ -1212,6 +1200,17 @@ fn dnd_card() -> bool {
 /// closes, or do not disturb's card goes (do not disturb stays as it is);
 /// a card of Claude's or a notification stays.
 fn step_back(ui: &Island) {
+    if MODEL.with_borrow(|m| m.settings_open()) {
+        let prefs = ui.global::<Prefs>();
+        if prefs.get_recording() != 0 {
+            prefs.invoke_cancel_record();
+        } else if prefs.get_preview_open() {
+            prefs.invoke_preview_cancel();
+        } else {
+            close_settings(ui);
+        }
+        return;
+    }
     match card_place() {
         motion::Place::Note => toggle_note(ui),
         motion::Place::DoNotDisturb => {
@@ -1823,7 +1822,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let weak_tray = island.as_weak();
     tray::start(move |action| {
         let _ = weak_tray.upgrade_in_event_loop(move |ui| match action {
-            tray::Action::Settings => show_settings(&ui),
+            tray::Action::Settings => show_settings(&ui, false),
             tray::Action::Quit => {
                 // A note still open keeps what was typed last.
                 if NOTE_KEYS.get() {
@@ -1880,7 +1879,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     hotkeys::Key::Search => 2,
                 }] = !ok;
                 TAKEN.set(taken);
-                with_settings_window(show_shortcuts);
+                with_prefs(show_shortcuts);
             }
         });
     });
@@ -1888,12 +1887,20 @@ fn main() -> Result<(), slint::PlatformError> {
         Some(text) => island.set_note_text(text.into()),
         None => island.set_note_readonly(true),
     }
-    // The gear at the top right: the settings window, as from the tray.
+    // The gear at the top right: the settings in the island, as from the tray.
     island.on_settings_open({
         let weak = island.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                show_settings(&ui);
+                show_settings(&ui, true);
+            }
+        }
+    });
+    island.on_settings_close({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                close_settings(&ui);
             }
         }
     });
@@ -1967,6 +1974,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Top centre of the primary screen, again once the window has its scale.
     centre_island(&island);
     ISLAND.set(Some(island.as_weak()));
+    wire_prefs(&island);
 
     // Never in the taskbar or Alt+Tab, never takes the keyboard, and lets
     // clicks through until the pointer is over the island. winit makes the
@@ -2103,8 +2111,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 step_back(&ui);
             }
             // The open note closes on a click beside the island, or once
-            // another window has taken the keyboard from it (Alt+Tab).
-            if NOTE_KEYS.get() {
+            // another window has taken the keyboard from it (Alt+Tab). The
+            // settings stay until their cross or Esc: Windows' question
+            // whether Nimbus may read notifications takes the keyboard too.
+            if NOTE_KEYS.get() && MODEL.with_borrow(|m| m.note_open()) {
                 let clicked_beside = !inside && (pressed(VK_LBUTTON) || pressed(VK_RBUTTON));
                 if ours {
                     NOTE_HAD_FOCUS.set(true);
