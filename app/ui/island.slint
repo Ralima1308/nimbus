@@ -892,6 +892,8 @@ component Section inherits Rectangle {
 // owner).
 component PrefsPage inherits Rectangle {
     in property <int> index;
+    // As tall as the page would like, for the island's height.
+    out property <length> wanted: content.preferred-height;
     property <float> shown: Prefs.page == root.index ? 1 : 0;
     animate shown { duration: 180ms; easing: ease-in-out; }
     opacity: self.shown;
@@ -903,7 +905,6 @@ component PrefsPage inherits Rectangle {
         content-height: content.preferred-height;
         content := VerticalLayout {
             width: root.width - 8px;
-            padding-bottom: 12px;
             spacing: 8px;
             alignment: start;
             @children
@@ -1010,6 +1011,13 @@ component SideItem inherits Pressable {
 component PrefsPanel inherits Rectangle {
     callback close();
     property <color> ink: #c9ccd2;
+    // As tall as the shown page, at least the sidebar, and the most for an
+    // agent's change: the island grows and shrinks with it as the pages
+    // change (the owner, 2026-12-04: "dynamisch aufklappen").
+    property <length> page-h: Prefs.preview-open ? 1000px
+        : Prefs.page == 0 ? p0.wanted : Prefs.page == 1 ? p1.wanted
+        : Prefs.page == 2 ? p2.wanted : Prefs.page == 3 ? p3.wanted : p4.wanted;
+    out property <length> wanted-h: 44px + max(5 * 34px, root.page-h) + 12px;
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -1182,7 +1190,7 @@ component PrefsPanel inherits Rectangle {
         width: parent.width - self.x - 12px;
         height: parent.height - 44px - 12px;
 
-        PrefsPage {
+        p0 := PrefsPage {
             index: 0;
             Section {
                 SwitchRow {
@@ -1236,7 +1244,7 @@ component PrefsPanel inherits Rectangle {
             }
         }
 
-        PrefsPage {
+        p1 := PrefsPage {
             index: 1;
             SectionTitle { text: "IN DER INSEL ZEIGEN"; }
             Section {
@@ -1259,7 +1267,7 @@ component PrefsPanel inherits Rectangle {
             }
         }
 
-        PrefsPage {
+        p2 := PrefsPage {
             index: 2;
             Section {
                 SwitchRow {
@@ -1326,7 +1334,7 @@ component PrefsPanel inherits Rectangle {
             }
         }
 
-        PrefsPage {
+        p3 := PrefsPage {
             index: 3;
             Section {
                 ShortcutRow {
@@ -1363,7 +1371,7 @@ component PrefsPanel inherits Rectangle {
             }
         }
 
-        PrefsPage {
+        p4 := PrefsPage {
             index: 4;
             Section {
                 for agent[i] in Prefs.agents : SettingRow {
@@ -1653,7 +1661,7 @@ export component Island inherits Window {
     // island grows to them, the rest fades under them.
     in property <bool> settings;
     callback settings-close();
-    property <length> settings-h: 440px;
+    property <length> settings-h: min(440px, prefs-panel.wanted-h);
     // A newer Nimbus is out (update.rs): a dot on the gear.
     in property <bool> update-ready;
     callback note-edited();
@@ -2945,7 +2953,7 @@ export component Island inherits Window {
             border-bottom-left-radius: root.island-r;
             border-bottom-right-radius: root.island-r;
             TouchArea { }
-            PrefsPanel {
+            prefs-panel := PrefsPanel {
                 width: root.open-w;
                 height: root.settings-h;
                 close => { root.settings-close(); }
