@@ -68,6 +68,8 @@ const PANEL_W: f32 = 720.0;
 thread_local! {
     /// The island's state. Only the UI thread touches it.
     static MODEL: RefCell<state::Model> = RefCell::new(state::Model::new());
+    /// The agent processes a thread waits on (watch_agents).
+    static WATCHED: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
     /// Play/pause as pressed, shown at once and until Spotify says the same
     /// or `PLAY_TRUST` passes (the owner, 2026-12-01: "Nie auf den Server
     /// warten"; the button changed only once Spotify had answered).
@@ -955,10 +957,12 @@ fn show_settings(island: &Island) {
     });
 }
 
-/// Shows the time and wakes again just after the next minute begins.
+/// Shows the time, and the date for the open idle island, and wakes again
+/// just after the next minute begins.
 fn tick_clock(ui: &Island) {
     let (time, next) = clock::now(CLOCK24.get());
     TIME.set(time);
+    ui.set_today(clock::today().into());
     show_middle(ui, motion_effects());
     let weak = ui.as_weak();
     CLOCK.with(|t| {
@@ -1647,9 +1651,56 @@ fn act(ui: &Island, change: impl FnOnce(&mut state::Model, Instant) -> Vec<state
     send(replies);
 }
 
+/// Each agent process a session runs in gets a thread that waits for its end
+/// (the owner, 2026-12-04: closed sessions stayed in the island until Nimbus
+/// restarted, as a closed window sends no SessionEnd). No polling: the thread
+/// sleeps in WaitForSingleObject.
+fn watch_agents(ui: &Island) {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError};
+    use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    for pid in MODEL.with_borrow(|m| m.agent_pids()) {
+        if !WATCHED.with_borrow_mut(|w| w.insert(pid)) {
+            continue;
+        }
+        let weak = ui.as_weak();
+        let gone = move || {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                WATCHED.with_borrow_mut(|w| w.remove(&pid));
+                act(&ui, |m, now| {
+                    m.agent_gone(pid, now);
+                    vec![]
+                });
+            });
+        };
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if process.is_null() {
+            // Already gone; any other refusal leaves the session as it was.
+            if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                gone();
+            }
+            continue;
+        }
+        let handle = process as isize;
+        let spawned = std::thread::Builder::new().name("nimbus-agent-watch".into()).spawn(move || {
+            let process = handle as windows_sys::Win32::Foundation::HANDLE;
+            unsafe {
+                WaitForSingleObject(process, INFINITE);
+                CloseHandle(process);
+            }
+            gone();
+        });
+        if let Err(err) = spawned {
+            log::line(format!("agents: no watch thread for {pid}: {err}"));
+        }
+    }
+}
+
 fn on_hook(ui: &Island, event: pipe::Event) {
     match event {
-        pipe::Event::Hook(payload) => act(ui, |m, now| m.on_hook(&payload, now)),
+        pipe::Event::Hook(payload) => {
+            act(ui, |m, now| m.on_hook(&payload, now));
+            watch_agents(ui);
+        }
         pipe::Event::ApprovalGone(id) => act(ui, |m, now| {
             m.approval_gone(&id, now);
             vec![]

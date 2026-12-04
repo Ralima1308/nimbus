@@ -337,6 +337,9 @@ struct Session {
     project: String,
     /// When it last heard an event: of two equally urgent sessions, the newer shows.
     seq: u64,
+    /// The agent's process (the relay's `nimbus_agent_pid`): once it is gone,
+    /// so is the session, SessionEnd or not.
+    pid: Option<u32>,
 }
 
 impl Session {
@@ -351,6 +354,7 @@ impl Session {
             last: String::new(),
             project: String::new(),
             seq: 0,
+            pid: None,
         }
     }
 
@@ -973,12 +977,8 @@ impl Model {
             return;
         }
         self.hide_at = None;
-        // Nothing to show: it stays folded, as Apple's idle island (the
-        // owner, 2026-12-01). The note and do not disturb come by shortcut.
-        if !self.has_content() {
-            self.view = View::Compact;
-            return;
-        }
+        // Also with nothing to show: the calm island, the buttons and the
+        // date (the owner, 2026-12-04; folded from 2026-12-01).
         self.view = View::Open;
         if let Some(shown) = &mut self.notice {
             shown.until = None;
@@ -996,11 +996,12 @@ impl Model {
             || self.song.is_some()
     }
 
-    /// An open island left with nothing to show folds, also under the pointer
-    /// (the last session ended, the note closed, do not disturb went off).
-    /// It hides a minute after the pointer has left, not before.
+    /// An open island left with nothing to show folds (the last session
+    /// ended, the note closed, do not disturb went off), unless the pointer
+    /// is over it: then it shows the calm island. It hides a minute after the
+    /// pointer has left, not before.
     fn fold_if_empty(&mut self, now: Instant) {
-        if self.view == View::Open && !self.has_content() {
+        if self.view == View::Open && !self.has_content() && !self.hovered {
             self.view = View::Compact;
             self.hide_at = (!self.hovered && !self.searching).then(|| now + HIDE_AFTER);
         }
@@ -1165,6 +1166,32 @@ impl Model {
         self.hide_at = None;
     }
 
+    /// The agents' processes the sessions run in, to watch for their end.
+    pub fn agent_pids(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = self.sessions.values().filter_map(|s| s.pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    /// An agent's process has ended (its window or terminal closed): its
+    /// sessions go, as on SessionEnd, and a card of theirs with them, its
+    /// relay gone too.
+    pub fn agent_gone(&mut self, pid: u32, now: Instant) {
+        let gone: Vec<(String, String)> =
+            self.sessions.iter().filter(|(_, s)| s.pid == Some(pid)).map(|(k, _)| k.clone()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        if self.card.as_ref().is_some_and(|c| gone.contains(&c.key)) {
+            self.end_card(now);
+        }
+        for key in gone {
+            self.sessions.remove(&key);
+        }
+        self.fold_if_empty(now);
+    }
+
     /// One hook event, as the relay forwards it, and what to tell the relay.
     pub fn on_hook(&mut self, payload: &Value, now: Instant) -> Vec<Reply> {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -1202,6 +1229,9 @@ impl Model {
         let Some(session) = self.sessions.get_mut(&key) else { return replies };
         self.seq += 1;
         session.seq = self.seq;
+        if let Some(pid) = payload.get("nimbus_agent_pid").and_then(Value::as_u64) {
+            session.pid = u32::try_from(pid).ok();
+        }
 
         // What the folded island says about the session.
         let tool = text("tool_name");
@@ -1457,6 +1487,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_goes_with_its_agents_process() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        let hook = |name: &str, session: &str, pid: u32| {
+            json!({ "hook_event_name": name, "session_id": session, "nimbus_agent_pid": pid })
+        };
+        m.on_hook(&hook("PreToolUse", "a", 10), now);
+        m.on_hook(&hook("Stop", "a", 10), now);
+        m.on_hook(&hook("PreToolUse", "b", 20), now);
+        assert_eq!(m.agent_pids(), vec![10, 20]);
+        m.agent_gone(20, now);
+        assert_eq!(m.agent_pids(), vec![10]);
+        assert_eq!(m.orb(), Orb::Finished);
+        m.agent_gone(10, now);
+        assert_eq!(m.orb(), Orb::Idle);
+        assert!(m.agent_pids().is_empty());
+        // A process nobody runs in changes nothing.
+        m.agent_gone(99, now);
+    }
+
+    #[test]
     fn the_most_urgent_session_wins() {
         let now = Instant::now();
         let mut m = Model::new();
@@ -1509,39 +1560,40 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_to_show_the_pointer_does_not_open_the_island() {
+    fn with_nothing_to_show_the_pointer_opens_the_calm_island() {
         let now = Instant::now();
         let mut m = Model::new();
         m.mouse_entered();
-        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.view(), View::Open);
         m.mouse_left(now);
+        assert_eq!(m.view(), View::Compact);
         m.tick(now + HIDE_AFTER);
         assert_eq!(m.view(), View::Hidden);
         m.mouse_entered();
-        assert_eq!(m.view(), View::Compact, "a hidden island comes back folded");
-        m.open_note();
-        assert_eq!(m.view(), View::Open, "the note still opens it");
+        assert_eq!(m.view(), View::Open, "a hidden island comes back open");
     }
 
     #[test]
-    fn an_open_island_left_with_nothing_to_show_folds_under_the_pointer() {
+    fn an_open_island_left_with_nothing_to_show_stays_open_under_the_pointer() {
         let now = Instant::now();
         let mut m = Model::new();
         m.open_note();
         m.mouse_entered();
         m.close_note(now);
-        assert_eq!(m.view(), View::Compact, "the note closed");
+        assert_eq!(m.view(), View::Open, "the note closed: the calm island");
         assert_eq!(m.next_deadline(), None, "no hiding under the pointer");
         m.set_dnd(Dnd::Endless, now);
         m.mouse_entered();
-        assert_eq!(m.view(), View::Open);
         m.set_dnd(Dnd::Off, now);
-        assert_eq!(m.view(), View::Compact, "do not disturb went off");
+        assert_eq!(m.view(), View::Open, "do not disturb went off");
         event(&mut m, "SessionStart", "a", now);
-        m.mouse_entered();
-        assert_eq!(m.view(), View::Open);
         event(&mut m, "SessionEnd", "a", now);
-        assert_eq!(m.view(), View::Compact, "the last session ended");
+        assert_eq!(m.view(), View::Open, "the last session ended");
+        // Away from the pointer it folds as before.
+        m.mouse_left(now);
+        m.set_dnd(Dnd::Endless, now);
+        m.set_dnd(Dnd::Off, now);
+        assert_eq!(m.view(), View::Compact);
     }
 
     #[test]

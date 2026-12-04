@@ -93,7 +93,7 @@ fn main() {
     let env = |key: &str| std::env::var(key).ok();
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
 
-    let Some(event) = prepare(&raw, &args, &env, &cwd) else {
+    let Some(event) = prepare(&raw, &args, &env, &cwd, win::agent_pid()) else {
         // Nothing we could forward. An agent that needs JSON still gets its
         // "no opinion".
         let name = normalize::event(&args.event);
@@ -131,7 +131,7 @@ fn print(line: Option<String>) {
 
 /// The payload to forward, from the raw stdin bytes. `env` reads an environment
 /// variable and `cwd` is the working directory, so tests stay pure.
-fn prepare(raw: &[u8], args: &Args, env: &dyn Fn(&str) -> Option<String>, cwd: &str) -> Option<Event> {
+fn prepare(raw: &[u8], args: &Args, env: &dyn Fn(&str) -> Option<String>, cwd: &str, agent_pid: Option<u32>) -> Option<Event> {
     // Some shells hand us a UTF-8 BOM; serde_json would choke on it.
     let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
     let mut payload = serde_json::from_slice::<Value>(raw).ok()?;
@@ -143,6 +143,11 @@ fn prepare(raw: &[u8], args: &Args, env: &dyn Fn(&str) -> Option<String>, cwd: &
     // `claude-desktop`.
     if let Some(tag) = agent_tag(&args.agent, env) {
         map.insert("nimbus_agent".into(), Value::String(tag));
+    }
+    // The agent's own process: the island lets its sessions go once it is
+    // gone, whether or not it said SessionEnd (a closed window does not).
+    if let Some(pid) = agent_pid {
+        map.insert("nimbus_agent_pid".into(), Value::from(pid));
     }
 
     let raw_event = map
@@ -306,7 +311,7 @@ mod tests {
 
     fn run(raw: &str, agent: &str, event: &str) -> (Value, Event) {
         let args = Args { agent: agent.into(), event: event.into() };
-        let ev = prepare(raw.as_bytes(), &args, &|_| None, "/home/me/here").expect("forwarded");
+        let ev = prepare(raw.as_bytes(), &args, &|_| None, "/home/me/here", None).expect("forwarded");
         let v = serde_json::from_str(ev.line.trim_end()).unwrap();
         (v, ev)
     }
@@ -389,12 +394,12 @@ mod tests {
     fn what_cannot_be_read_is_not_forwarded() {
         let args = Args { agent: "antigravity".into(), event: "PreToolUse".into() };
         for raw in ["", "not json", "[1,2]"] {
-            assert!(prepare(raw.as_bytes(), &args, &|_| None, "/").is_none());
+            assert!(prepare(raw.as_bytes(), &args, &|_| None, "/", None).is_none());
         }
         // A BOM is not a reason to drop the event.
         let mut bom = vec![0xEF, 0xBB, 0xBF];
         bom.extend_from_slice(br#"{"hook_event_name":"Stop"}"#);
-        assert!(prepare(&bom, &args, &|_| None, "/").is_some());
+        assert!(prepare(&bom, &args, &|_| None, "/", None).is_some());
     }
 
     #[test]
