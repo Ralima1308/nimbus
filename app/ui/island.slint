@@ -1544,12 +1544,17 @@ component PrefsPanel inherits Rectangle {
                         padding-bottom: row.last ? 8px : 6px;
                         spacing: 8px;
                         Text {
+                            width: 6px;
                             text: "•";
                             color: #6b7079;
                             font-size: 13px;
                         }
+                        // As wide as it will stand: wrapped text counts its
+                        // lines only at a width of its own (the owner,
+                        // 2026-12-04: with two-line points the island fell
+                        // short and the last category stood cut off).
                         Text {
-                            horizontal-stretch: 1;
+                            width: parent.width - 14px - 14px - 8px - 6px;
                             text: row.text;
                             color: #e4e6ea;
                             font-size: 13px;
@@ -1652,7 +1657,7 @@ export component Island inherits Window {
     background: transparent;
     width: 720px;
     // Tall enough for the settings (`settings-h`).
-    height: 460px;
+    height: 600px;
     title: "Nimbus";
 
     in property <OrbState> state: OrbState.idle;
@@ -1796,7 +1801,10 @@ export component Island inherits Window {
     // island grows to them, the rest fades under them.
     in property <bool> settings;
     callback settings-close();
-    property <length> settings-h: min(440px, prefs-panel.wanted-h);
+    // At most 580 px: a release's notes in four categories fit whole (the
+    // owner, 2026-12-04: at 440 the last one stood cut at the island's edge);
+    // a longer page scrolls.
+    property <length> settings-h: min(580px, prefs-panel.wanted-h);
     // A newer Nimbus is out (update.rs): a dot on the gear.
     in property <bool> update-ready;
     callback note-edited();
