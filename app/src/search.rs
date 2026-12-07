@@ -316,10 +316,10 @@ fn window(island: &Island) -> Option<SearchWindow> {
                 let index = if hit < 0 { PICKED.get() } else { hit as usize };
                 let Some(entry) = HITS.with_borrow(|h| h.get(index).cloned()) else { return };
                 let file = matches!(entry.group, finder::Group::Files | finder::Group::Folders);
-                let opened = if ctrl && file { apps::show_in_folder(&entry.target) } else { apps::open(&shell_path(&entry)) };
-                if !opened {
-                    log::line(format!("search: {} did not open", entry.name));
-                    return;
+                if ctrl && file {
+                    apps::show_in_folder(&entry.target);
+                } else {
+                    apps::open(&shell_path(&entry));
                 }
                 // What opened takes the keyboard; the bar goes.
                 leave(&island, false);

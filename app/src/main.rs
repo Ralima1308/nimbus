@@ -594,9 +594,7 @@ fn show_spotify() {
     let window = music::spotify_window();
     if window.is_null() {
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        if !apps::open("spotify:") {
-            log::line("music: could not open Spotify");
-        }
+        apps::open("spotify:");
         return;
     }
     unsafe {
@@ -1821,11 +1819,7 @@ fn wire_card(ui: &Island) {
             let action = MODEL.with_borrow_mut(|m| m.end_action(open, Instant::now()));
             apply(&ui);
             match action {
-                Some(state::NoticeAction::Open(file)) => {
-                    if !apps::open(&file) {
-                        log::line(format!("downloads: could not open {file}"));
-                    }
-                }
+                Some(state::NoticeAction::Open(file)) => apps::open(&file),
                 Some(state::NoticeAction::Update(_)) => install_update(&ui),
                 None => {}
             }

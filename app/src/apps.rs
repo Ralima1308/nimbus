@@ -94,28 +94,46 @@ pub fn icon(path: &str, px: i32) -> Option<Vec<u8>> {
 }
 
 /// Opens `path` as the shell does: an app as the Start menu would start it
-/// ("shell:AppsFolder\\<target>"), a settings page ("ms-settings:display").
-pub fn open(path: &str) -> bool {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file) = (wide("open"), wide(path));
-    let done = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
-    };
-    done as isize > 32
+/// ("shell:AppsFolder\\<target>"), a settings page ("ms-settings:display"),
+/// a file with its app. Returns at once; a failure is logged.
+pub fn open(path: &str) {
+    shell(path, None);
 }
 
 /// Opens the folder `path` is in, with `path` picked (Ctrl+Enter on a file).
-pub fn show_in_folder(path: &str) -> bool {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file, args) = (wide("open"), wide("explorer.exe"), wide(&format!("/select,\"{path}\"")));
-    let done = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
-    };
-    done as isize > 32
+pub fn show_in_folder(path: &str) {
+    shell("explorer.exe", Some(format!("/select,\"{path}\"")));
+}
+
+/// Runs the shell on a thread of its own. The shell may ask first (the
+/// security warning before a downloaded program) and waits for the answer;
+/// on Nimbus' own thread the island stood still meanwhile, over the warning
+/// and taking its clicks (the owner, 2026-12-07: the screen locked up).
+fn shell(file: &str, args: Option<String>) {
+    let (file, args) = (file.to_string(), args);
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (verb, path) = (wide("open"), wide(&file));
+        let args = args.as_deref().map(wide);
+        // The shell wants an apartment of its own (ShellExecute's docs).
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let done = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                path.as_ptr(),
+                args.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if done as isize <= 32 {
+            crate::log::line(format!("could not open {file} ({})", done as isize));
+        }
+    });
 }
 
 /// Puts `text` on the clipboard (the calculator's result).
