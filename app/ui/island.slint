@@ -1058,8 +1058,10 @@ component PrefsPanel inherits Rectangle {
     }
 
     // The heading and the cross, in the row of the island's buttons.
+    // The orb stands left of it, as large as the cross (the owner's sketch,
+    // 2026-12-07).
     Text {
-        x: 22px;
+        x: 18px + 26px + 10px;
         y: 9px;
         height: 26px;
         vertical-alignment: center;
@@ -1879,9 +1881,10 @@ export component Island inherits Window {
     // (the owner, 2026-12-01: horizontal instead of a bar underneath).
     // The note and do not disturb's card take the whole place: Spotify steps
     // aside while one is open (the owner, 2026-12-01: its panel only showed
-    // cut while the island grew).
+    // cut while the island grew). So do a notification and an agent's
+    // question or approval, to be read in full (the owner, 2026-12-07).
     property <bool> music-open: root.music && !root.note-open
-        && !(root.dnd-shown && root.card == CardKind.none);
+        && !root.dnd-shown && root.card == CardKind.none;
     property <bool> side-music: root.music-open && !root.only-music;
     // Spotify's bar and panel never just appear or go (the owner, 2026-12-01:
     // "immer mit Animationen arbeiten"): each fades and slides 12 px in its
@@ -1948,9 +1951,9 @@ export component Island inherits Window {
     // buttons stand at the right: 18 px in, 9 px down, as large as they are
     // (the owner, 2026-12-01).
     property <bool> orb-up: root.only-music && root.card == CardKind.none && !root.dnd-shown && !root.note-open;
-    out property <length> orb-x-to: !root.open ? 17px : root.orb-up ? 18px : root.calm ? 43px : 34px;
-    out property <length> orb-y-to: !root.open ? 3px : root.orb-up ? 9px : root.calm ? 51px : 66px + root.ask-extra / 2;
-    out property <length> orb-w-to: !root.open ? 30px : root.orb-up ? 26px : root.calm ? 40px : 58px;
+    out property <length> orb-x-to: !root.open ? 17px : root.settings || root.orb-up ? 18px : root.calm ? 43px : 34px;
+    out property <length> orb-y-to: !root.open ? 3px : root.settings || root.orb-up ? 9px : root.calm ? 51px : 66px + root.ask-extra / 2;
+    out property <length> orb-w-to: !root.open ? 30px : root.settings || root.orb-up ? 26px : root.calm ? 40px : 58px;
     in-out property <length> island-w: 288px;
     in-out property <length> island-h: 36px;
     in-out property <length> island-r: 16px;
@@ -1966,7 +1969,7 @@ export component Island inherits Window {
     changed orb-w-to => { root.shape-moved(); }
     // Open, a card takes the orb's place: the note, do not disturb's card,
     // a notification's (its logo). main.rs keeps the orb still behind it.
-    out property <bool> orb-hidden: root.open && (root.settings || root.note-open || root.card == CardKind.notice
+    out property <bool> orb-hidden: root.open && !root.settings && (root.note-open || root.card == CardKind.notice
         || (root.dnd-shown && root.card == CardKind.none));
     changed orb-hidden => { root.shape-moved(); }
     // The open content fades in and out with the island (200 ms). Opening, it waits 120 ms for the island to grow
@@ -3062,26 +3065,6 @@ export component Island inherits Window {
             }
         }
 
-        Orb {
-            x: root.orb-x;
-            y: root.orb-y;
-            width: root.orb-w;
-            still: root.reduce-motion;
-            height: self.width;
-            state: root.state;
-            ticks: root.orb-ticks;
-            tick-run: root.orb-tick-run;
-            rest-color: root.rest-color;
-            glances: root.glances;
-            glance-run: root.glance-run;
-            asleep: root.asleep;
-            visible: !root.picturing;
-            // Do not disturb: pale while on; open, its card shows the moon
-            // instead. A notification's card has the app's logo in its place.
-            opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
-            animate opacity { duration: 220ms; }
-        }
-
         // The settings over everything else: the island's black fades over
         // the rest as they come (after the island has grown most of the way)
         // and takes the pointer from it.
@@ -3110,6 +3093,27 @@ export component Island inherits Window {
                 height: root.settings-h;
                 close => { root.settings-close(); }
             }
+        }
+
+        // Over the settings too: there it stands in their heading.
+        Orb {
+            x: root.orb-x;
+            y: root.orb-y;
+            width: root.orb-w;
+            still: root.reduce-motion;
+            height: self.width;
+            state: root.state;
+            ticks: root.orb-ticks;
+            tick-run: root.orb-tick-run;
+            rest-color: root.rest-color;
+            glances: root.glances;
+            glance-run: root.glance-run;
+            asleep: root.asleep;
+            visible: !root.picturing;
+            // Do not disturb: pale while on; open, its card shows the moon
+            // instead. A notification's card has the app's logo in its place.
+            opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
+            animate opacity { duration: 220ms; }
         }
     }
 
