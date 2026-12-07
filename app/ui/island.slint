@@ -1881,9 +1881,10 @@ export component Island inherits Window {
     // (the owner, 2026-12-01: horizontal instead of a bar underneath).
     // The note and do not disturb's card take the whole place: Spotify steps
     // aside while one is open (the owner, 2026-12-01: its panel only showed
-    // cut while the island grew).
+    // cut while the island grew). So do a notification and an agent's
+    // question or approval, to be read in full (the owner, 2026-12-07).
     property <bool> music-open: root.music && !root.note-open
-        && !(root.dnd-shown && root.card == CardKind.none);
+        && !root.dnd-shown && root.card == CardKind.none;
     property <bool> side-music: root.music-open && !root.only-music;
     // Spotify's bar and panel never just appear or go (the owner, 2026-12-01:
     // "immer mit Animationen arbeiten"): each fades and slides 12 px in its
