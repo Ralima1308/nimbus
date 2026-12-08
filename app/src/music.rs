@@ -1,11 +1,15 @@
 // Portions derived from Coucou (MIT, © 2026 Louis Raillé); see THIRD_PARTY.md.
 
-// Spotify, read from the system media controls (the overlay the media keys
-// show): Spotify for Windows publishes what it plays there, and Windows hands
-// the session to any app through GlobalSystemMediaTransportControlsSessionManager.
-// Nothing runs on a timer: one thread waits for the session's change events
-// and hands the island what Spotify plays now.
+// The music, read from the system media controls (the overlay the media keys
+// show): Spotify, browsers (YouTube in Edge or Chrome), Apple Music and the
+// other players publish what they play there, and Windows hands the sessions
+// to any app through GlobalSystemMediaTransportControlsSessionManager. The
+// island follows the player Windows names current, the one the media keys
+// control (the owner, 2026-12-08; Spotify alone before 0.3.31). Nothing runs
+// on a timer: one thread waits for the sessions' change events and hands the
+// island what that player plays now.
 
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +30,23 @@ const COVER_LIMIT: u64 = 3 * 1024 * 1024;
 /// The cover is kept this many pixels square: the bar shows it at 28.
 const COVER_SIZE: u32 = 64;
 
-/// What Spotify has loaded.
+/// The player the island follows now, by its AppUserModelId
+/// ("SpotifyAB.SpotifyMusic_…!Spotify", "Spotify.exe", "MSEdge", "Chrome"),
+/// empty without one: for the meter, the cover's click and the buttons.
+static PLAYER: Mutex<String> = Mutex::new(String::new());
+
+/// The player the island follows now; empty without one.
+pub fn player() -> String {
+    PLAYER.lock().map(|p| p.clone()).unwrap_or_default()
+}
+
+fn set_player(id: String) {
+    if let Ok(mut p) = PLAYER.lock() {
+        *p = id;
+    }
+}
+
+/// What the current player has loaded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Song {
     pub title: String,
@@ -127,12 +147,14 @@ fn com() {
 enum Wake {
     /// The session's track or status moved.
     Changed,
-    /// A player appeared or went away: find Spotify's session again.
+    /// A player appeared or went away, or another became current: find the
+    /// current session again.
     Sessions,
 }
 
 /// Starts the listener on a thread of its own. `sink` hears the song (None
-/// when Spotify has nothing loaded) and, for a new song, its cover, on that thread.
+/// when no player has anything loaded) and, for a new song, its cover, on
+/// that thread.
 pub fn start(sink: impl Fn(Option<Song>, Option<Cover>) + Send + 'static) {
     let spawned = std::thread::Builder::new().name("nimbus-music".into()).spawn(move || listen(sink));
     if let Err(err) = spawned {
@@ -157,6 +179,13 @@ fn listen(sink: impl Fn(Option<Song>, Option<Cover>)) {
             Ok(())
         }));
     }
+    {
+        let tx = tx.clone();
+        let _ = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx.send(Wake::Sessions);
+            Ok(())
+        }));
+    }
 
     let mut bound: Option<(Session, [Option<i64>; 3])> = None;
     let mut rebind = true;
@@ -175,7 +204,13 @@ fn listen(sink: impl Fn(Option<Song>, Option<Cover>)) {
                     let _ = session.RemoveTimelinePropertiesChanged(t);
                 }
             }
-            bound = find_session(&manager).map(|session| {
+            let found = find_session(&manager);
+            let id = found.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| id.to_string_lossy()).unwrap_or_default();
+            if id != player() {
+                log::line(format!("music: following {}", if id.is_empty() { "no player" } else { id.as_str() }));
+                set_player(id);
+            }
+            bound = found.map(|session| {
                 let tokens = [
                     session.MediaPropertiesChanged(&wake_on(&tx)).ok(),
                     session.PlaybackInfoChanged(&wake_on(&tx)).ok(),
@@ -188,8 +223,8 @@ fn listen(sink: impl Fn(Option<Song>, Option<Cover>)) {
 
         let read = bound.as_ref().and_then(|(s, _)| read(s).ok());
         let song = read.as_ref().and_then(|(song, _)| song.clone());
-        // Spotify sometimes adds the thumbnail a moment after the title; the
-        // next event brings it then.
+        // A player may add the thumbnail a moment after the title (Spotify
+        // does); the next event brings it then.
         let key = song.as_ref().map(|s| format!("{}\u{1f}{}", s.title, s.artist)).unwrap_or_default();
         let cover = match (&read, key != cover_for) {
             (Some((Some(_), props)), true) => {
@@ -229,21 +264,24 @@ fn wake_on<A: windows::core::RuntimeType + 'static>(tx: &Sender<Wake>) -> TypedE
     })
 }
 
+/// The session Windows names current: the one the media keys control.
 fn find_session(manager: &Manager) -> Option<Session> {
-    let sessions = manager.GetSessions().ok()?;
-    (0..sessions.Size().ok()?)
-        .filter_map(|i| sessions.GetAt(i).ok())
-        .find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string_lossy())))
+    manager.GetCurrentSession().ok()
 }
 
 /// The song as the session has it now, and its media properties for the cover.
 fn read(session: &Session) -> windows::core::Result<(Option<Song>, MediaProperties)> {
     let props = session.TryGetMediaPropertiesAsync()?.join()?;
     let title = props.Title()?.to_string_lossy();
+    let artist = props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default();
     let info = session.GetPlaybackInfo().ok();
+    // Spotify's titles lose their versions and their featured artists; a
+    // video's title ("Artist - Song (Official Video)") and its channel stay
+    // as they are, as cutting at " - " would leave the artist alone.
+    let spotify = session.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string_lossy()));
     let song = (!title.trim().is_empty()).then(|| Song {
-        title: short_title(&title),
-        artist: short_artist(&props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default()),
+        title: if spotify { short_title(&title) } else { title.trim().to_string() },
+        artist: if spotify { short_artist(&artist) } else { artist.trim().to_string() },
         playing: info.as_ref().and_then(|i| i.PlaybackStatus().ok()).is_some_and(|s| s == Status::Playing),
         timeline: timeline(session, info.as_ref().and_then(|i| i.Controls().ok()?.IsPlaybackPositionEnabled().ok())),
     });
@@ -283,10 +321,38 @@ fn cover(props: &MediaProperties) -> Option<Cover> {
     Some(Cover { rgba, size: COVER_SIZE, tint })
 }
 
-/// Spotify's main window: a visible top-level window of Spotify.exe (both
-/// installs run that file) with a title, not owned by another. Minimised
-/// counts; closed to the tray it is hidden and there is none.
-pub fn spotify_window() -> windows_sys::Win32::Foundation::HWND {
+/// Whether `exe` (a full path) is the program of the player `id` (its
+/// AppUserModelId): a packaged app's exe lies in its package's folder
+/// ("…\WindowsApps\SpotifyAB.SpotifyMusic_1.2…\Spotify.exe" for
+/// "SpotifyAB.SpotifyMusic_…!Spotify"); a desktop app's id names its exe
+/// ("Spotify.exe", "MSEdge", "Chrome"). Firefox registers a hash and matches
+/// nothing.
+pub fn is_player_exe(id: &str, exe: &str) -> bool {
+    let (id, exe) = (id.to_lowercase(), exe.to_lowercase());
+    let file = exe.rsplit('\\').next().unwrap_or_default();
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    if id.is_empty() || stem.is_empty() {
+        return false;
+    }
+    if is_spotify_app(&id) && stem == "spotify" {
+        return true;
+    }
+    match id.split_once('!') {
+        Some((family, _)) => {
+            let name = family.rsplit_once('_').map_or(family, |(name, _)| name);
+            exe.contains("\\windowsapps\\") && exe.contains(&format!("\\{name}_"))
+        }
+        None => {
+            let named = id.rsplit('\\').next().unwrap_or_default();
+            named.strip_suffix(".exe").unwrap_or(named) == stem
+        }
+    }
+}
+
+/// The current player's main window: a visible top-level window of its
+/// program with a title, not owned by another. Minimised counts; closed to
+/// the tray it is hidden and there is none.
+pub fn player_window() -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
@@ -298,18 +364,20 @@ pub fn spotify_window() -> windows_sys::Win32::Foundation::HWND {
             }
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            let spotify = crate::capture::exe_path(pid)
-                .is_some_and(|path| path.rsplit('\\').next().is_some_and(|f| f.eq_ignore_ascii_case("spotify.exe")));
-            if spotify {
-                *(found as *mut HWND) = hwnd;
+            let id = &*(found as *const (String, HWND));
+            if crate::capture::exe_path(pid).is_some_and(|path| is_player_exe(&id.0, &path)) {
+                (*(found as *mut (String, HWND))).1 = hwnd;
                 return 0;
             }
             1
         }
     }
-    let mut found: HWND = std::ptr::null_mut();
-    unsafe { EnumWindows(Some(each), &mut found as *mut HWND as LPARAM) };
-    found
+    let mut found: (String, HWND) = (player(), std::ptr::null_mut());
+    if found.0.is_empty() {
+        return found.1;
+    }
+    unsafe { EnumWindows(Some(each), &mut found as *mut (String, HWND) as LPARAM) };
+    found.1
 }
 
 /// One of the bar's buttons, on a thread of its own: the request waits on Windows.
@@ -334,6 +402,21 @@ pub fn control(action: Action) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_is_known_by_its_program() {
+        let store = r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.230.1135.0_x64__zpdnekdrzrea0\Spotify.exe";
+        assert!(is_player_exe("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", store));
+        assert!(is_player_exe("Spotify.exe", r"C:\Users\a\AppData\Roaming\Spotify\Spotify.exe"));
+        assert!(is_player_exe("MSEdge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+        assert!(is_player_exe("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        let apple = r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.0.0.0_x64__nzyj5cx40ttqa\AppleMusic.exe";
+        assert!(is_player_exe("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", apple));
+        assert!(!is_player_exe("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", store));
+        assert!(!is_player_exe("MSEdge", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        assert!(!is_player_exe("308046B0AF4A39CB", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
+        assert!(!is_player_exe("", r"C:\x\chrome.exe"));
+    }
 
     #[test]
     fn a_title_loses_its_version_and_brackets() {
@@ -362,14 +445,19 @@ mod tests {
         assert_eq!(t.now(true, at - Duration::from_secs(1)), Duration::from_secs(60));
     }
 
-    /// Run by hand with Spotify open: `cargo test -p nimbus -- --ignored live_spotify`.
+    /// Run by hand with a player open: `cargo test -p nimbus -- --ignored live_player`.
     #[test]
     #[ignore]
-    fn live_spotify_window() {
-        let hwnd = spotify_window();
+    fn live_player_window() {
+        com();
+        let manager = Manager::RequestAsync().unwrap().join().unwrap();
+        let id = find_session(&manager).and_then(|s| s.SourceAppUserModelId().ok()).map(|i| i.to_string_lossy());
+        set_player(id.unwrap_or_default());
+        println!("player {:?}", player());
+        let hwnd = player_window();
         let mut title = [0u16; 256];
         let len = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, title.as_mut_ptr(), 256) };
-        println!("spotify window {hwnd:?}: {}", String::from_utf16_lossy(&title[..len.max(0) as usize]));
+        println!("player window {hwnd:?}: {}", String::from_utf16_lossy(&title[..len.max(0) as usize]));
         assert!(!hwnd.is_null());
     }
 
@@ -426,3 +514,4 @@ mod tint_tests {
         assert_eq!(tint(&rgba), [120, 120, 120]);
     }
 }
+

@@ -584,17 +584,23 @@ fn take_keyboard(island: windows_sys::Win32::Foundation::HWND, what: &str) {
     }
 }
 
-/// A click on the cover: Spotify comes to the front with the keyboard, its
-/// window restored if minimised. Closed to the tray, it has no window to
-/// show; the "spotify:" link brings it up then, as from the Start menu.
-fn show_spotify() {
+/// A click on the cover: the player comes to the front with the keyboard,
+/// its window restored if minimised. Closed to the tray, it has no window to
+/// show; Spotify's "spotify:" link or the app's Start menu entry brings it
+/// up then.
+fn show_player() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, IsIconic, SW_RESTORE, ShowWindow,
     };
-    let window = music::spotify_window();
+    let window = music::player_window();
     if window.is_null() {
+        let player = music::player();
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        apps::open("spotify:");
+        if music::is_spotify_app(&player) {
+            apps::open("spotify:");
+        } else if player.contains('!') {
+            apps::open(&format!("shell:AppsFolder\\{player}"));
+        }
         return;
     }
     unsafe {
@@ -602,7 +608,7 @@ fn show_spotify() {
             ShowWindow(window, SW_RESTORE);
         }
     }
-    take_keyboard(window, "spotify");
+    take_keyboard(window, "player");
 }
 
 /// The island's extended style: a tool window, so never in the taskbar or
@@ -2026,7 +2032,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     island.on_next(|| music::control(music::Action::Next));
-    island.on_show_player(show_spotify);
+    island.on_show_player(show_player);
     // A jump in the track: the bar stands there at once, Spotify follows.
     island.on_seek({
         let weak = island.as_weak();
