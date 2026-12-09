@@ -2039,7 +2039,13 @@ export component Island inherits Window {
     changed shelf-shown => { root.follow-shelf(); }
     changed shelf-hover => { root.follow-shelf(); }
     property <float> drop-in: root.dropping ? 1 : 0;
-    animate drop-in { duration: 240ms; easing: ease-in-out; }
+    animate drop-in { duration: 400ms; easing: linear; }
+    // One after the other, never both half there (the owner, 2026-12-09:
+    // the session, Spotify and the shelf showed through each other): what
+    // stood there fades out in the first half, the shelf in in the second,
+    // when Spotify's 240 ms are nearly done too.
+    property <float> drop-out: min(1, root.drop-in * 2);
+    property <float> drop-show: max(0, root.drop-in * 2 - 1);
     property <length> music-slide: root.reduce-motion ? 0 : 12px;
     property <length> side-w: 180px;
     // 12 px between the two, as from the island's sides (the owner,
@@ -2467,7 +2473,7 @@ export component Island inherits Window {
         // Spotify's panel, above Spotify's bar. Its files left to right, each
         // as wide as there is room for, down to its icon alone.
         Rectangle {
-            visible: root.shelf-in > 0 && root.drop-in < 1;
+            visible: root.shelf-in > 0 && root.drop-out < 1;
             x: 12px;
             y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
             width: min(root.inner-w, root.island-w - 24px);
@@ -2477,7 +2483,7 @@ export component Island inherits Window {
             background: #141518;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown) * root.shelf-in * (1 - root.drop-in);
+            opacity: min(self.kept, root.content-shown) * root.shelf-in * (1 - root.drop-out);
             property <length> chip-w: root.shelf.length == 0 ? 0 : min(160px, (self.width - 16px - 6px * (root.shelf.length - 1)) / root.shelf.length);
             for item[i] in root.shelf : ShelfChip {
                 x: 8px + i * (parent.chip-w + 6px);
@@ -2494,7 +2500,7 @@ export component Island inherits Window {
         // over it, the two ran into each other). The files parked already
         // on top, where to let go under them.
         Rectangle {
-            visible: root.drop-in > 0;
+            visible: root.drop-show > 0;
             x: 12px;
             y: 42px;
             width: min(root.inner-w, root.island-w - 24px);
@@ -2506,7 +2512,7 @@ export component Island inherits Window {
             border-color: #3b9eff;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown) * root.drop-in;
+            opacity: min(self.kept, root.content-shown) * root.drop-show;
             // While files come over it: where to let go, under the files
             // parked already.
             Rectangle {
@@ -2565,7 +2571,7 @@ export component Island inherits Window {
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown) * (1 - root.drop-in);
+            opacity: min(self.kept, root.content-shown) * (1 - root.drop-out);
             Rectangle {
                 y: 4px;
                 width: 7px;
@@ -2744,7 +2750,7 @@ export component Island inherits Window {
             height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
-            opacity: 1 - root.drop-in;
+            opacity: 1 - root.drop-out;
 
             // The card going (motion.rs): its picture fades out where it stood,
             // rising when a card of its kind takes its place. Under the cards, so
