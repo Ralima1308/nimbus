@@ -480,6 +480,100 @@ component HeaderButton inherits Pressable {
     }
 }
 
+// A file parked on the shelf.
+export struct ShelfItem {
+    name: string,
+    icon: image,
+}
+
+// One parked file in the shelf's row: its icon, and its name while there is
+// room. A click opens it; pulled further than a few pixels it is dragged out
+// (main.rs hands it to the shell), so a drag never also opens it. Under the
+// pointer a cross takes it off the shelf.
+component ShelfChip inherits Pressable {
+    in property <ShelfItem> item;
+    callback open;
+    callback drag;
+    callback remove;
+    property <bool> dragged;
+    height: 40px;
+    border-radius: 8px;
+    down: touch.pressed && !root.dragged;
+    press-scale: 0.94;
+    background: touch.pressed && !root.dragged ? #2a2d33 : touch.has-hover ? #1f2125 : transparent;
+    animate background { duration: 120ms; }
+    // Comes in with a fade, as nothing just appears (the owner, 2026-12-01).
+    property <float> shown: 0;
+    animate shown { duration: Motion.still ? 0ms : 200ms; easing: ease-out; }
+    init => { self.shown = 1; }
+    opacity: self.shown;
+    property <bool> named: self.width >= 72px;
+    Image {
+        x: root.named ? 8px : (parent.width - 24px) / 2;
+        y: (parent.height - 24px) / 2;
+        width: 24px;
+        height: 24px;
+        source: root.item.icon;
+        image-fit: contain;
+    }
+    if root.named : Text {
+        x: 38px;
+        width: parent.width - 38px - (touch.has-hover ? 28px : 8px);
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.item.name;
+        overflow: elide;
+        color: #c9ccd2;
+        font-size: 12px;
+    }
+    touch := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.dragged = false;
+            }
+        }
+        moved => {
+            if self.pressed && !root.dragged
+                && (abs(self.mouse-x - self.pressed-x) > 4px || abs(self.mouse-y - self.pressed-y) > 4px) {
+                root.dragged = true;
+                root.drag();
+            }
+        }
+        clicked => {
+            if !root.dragged {
+                root.open();
+            }
+        }
+    }
+    // The cross, over the chip's own area so it takes its clicks.
+    Rectangle {
+        x: parent.width - 6px - 18px;
+        y: (parent.height - 18px) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        opacity: touch.has-hover || cross.has-hover ? 1 : 0;
+        animate opacity { duration: 120ms; }
+        background: cross.pressed ? #4a4e57 : cross.has-hover ? #3a3d44 : #2a2d33;
+        Path {
+            x: (parent.width - 7px) / 2;
+            y: (parent.height - 7px) / 2;
+            width: 7px;
+            height: 7px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: #c9ccd2;
+            stroke-width: 1.4px;
+            stroke-line-cap: round;
+            commands: "M1 1l8 8M9 1 1 9";
+        }
+        cross := TouchArea {
+            enabled: parent.opacity > 0;
+            clicked => { root.remove(); }
+        }
+    }
+}
+
 // A button of Spotify's bar: 0 back, 1 play, 2 pause, 3 forward, drawn as
 // iOS draws its player's (the owner, 2026-12-01, Apple's HIG "Icons"): bare
 // white glyphs, filled, their corners rounded by a stroke of their own
@@ -1748,6 +1842,14 @@ export component Island inherits Window {
     in property <length> bar-2: 4px;
     in property <length> bar-3: 4px;
 
+    // The shelf (shelf.rs): the parked files, and whether files are being
+    // dragged over the island just now.
+    in property <[ShelfItem]> shelf;
+    in property <bool> shelf-hover;
+    callback shelf-open(int);
+    callback shelf-drag(int);
+    callback shelf-remove(int);
+
     // Spotify: a song is loaded (the bar).
     in property <bool> music;
     in property <string> song-title;
@@ -1908,7 +2010,22 @@ export component Island inherits Window {
     }
     changed bar-music => { root.follow-music(); }
     changed side-music => { root.follow-music(); }
-    changed open => { root.follow-music(); }
+    changed open => { root.follow-music(); root.follow-shelf(); }
+    // The shelf's row, under the overview: while files are parked, and while
+    // files are dragged over the island, to drop them there. A card, the
+    // note, do not disturb's card and the settings take its place, as they
+    // take Spotify's. It comes and goes as Spotify's bar does.
+    property <bool> shelf-shown: (root.shelf.length > 0 || root.shelf-hover) && root.card == CardKind.none
+        && !root.note-open && !root.dnd-shown && !root.settings;
+    property <length> shelf-h: 56px + 8px;
+    property <float> shelf-in: 0;
+    animate shelf-in { duration: 240ms; easing: ease-in-out; }
+    function follow-shelf() {
+        if root.open {
+            root.shelf-in = root.shelf-shown ? 1 : 0;
+        }
+    }
+    changed shelf-shown => { root.follow-shelf(); }
     property <length> music-slide: root.reduce-motion ? 0 : 12px;
     property <length> side-w: 180px;
     // 12 px between the two, as from the island's sides (the owner,
@@ -1934,7 +2051,8 @@ export component Island inherits Window {
     // The open island's height for what stands under the settings: Spotify's
     // panel stays as tall as the card beside it while the island grows to the
     // settings (the owner, 2026-12-04: it stretched, the session's box did not).
-    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
+    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
+        + (root.shelf-shown ? root.shelf-h : 0);
 
     // Opening and folding: the island's size and corners and the orb head
     // for these, and main.rs moves them there frame by frame (motion::Shape):
@@ -2230,7 +2348,7 @@ export component Island inherits Window {
             x: 12px + root.inner-w - root.side-w + (1 - root.side-in) * root.music-slide;
             y: 42px;
             width: root.side-w;
-            height: max(0, min(root.island-h, root.content-h) - 12px - 42px);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
             background: #141518;
@@ -2328,6 +2446,63 @@ export component Island inherits Window {
                     kind: 3;
                     clicked => { root.next(); }
                 }
+            }
+        }
+
+        // The shelf's row, across the island under the card place and
+        // Spotify's panel, above Spotify's bar. Its files left to right, each
+        // as wide as there is room for, down to its icon alone.
+        Rectangle {
+            visible: root.shelf-in > 0;
+            x: 12px;
+            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
+            width: min(root.inner-w, root.island-w - 24px);
+            height: 56px;
+            border-radius: 10px;
+            clip: true;
+            background: #141518;
+            border-width: 1px;
+            border-color: root.shelf-hover ? #3b9eff : transparent;
+            animate border-color { duration: 150ms; }
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown) * root.shelf-in;
+            // Empty while files come over it: where to let go.
+            Rectangle {
+                opacity: root.shelf.length == 0 ? 1 : 0;
+                animate opacity { duration: 150ms; }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Path {
+                        y: (parent.height - 16px) / 2;
+                        width: 18px;
+                        height: 16px;
+                        viewbox-width: 18;
+                        viewbox-height: 16;
+                        stroke: #9aa0aa;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M1.5 9.5h4l1.5 2h4l1.5 -2h4M1.5 9.5l2.2 -7h10.6l2.2 7v4.5h-15z";
+                    }
+                    Text {
+                        vertical-alignment: center;
+                        text: "Hier ablegen";
+                        color: #9aa0aa;
+                        font-size: 13px;
+                    }
+                }
+            }
+            property <length> chip-w: root.shelf.length == 0 ? 0 : min(160px, (self.width - 16px - 6px * (root.shelf.length - 1)) / root.shelf.length);
+            for item[i] in root.shelf : ShelfChip {
+                x: 8px + i * (parent.chip-w + 6px);
+                y: 8px;
+                width: parent.chip-w;
+                item: item;
+                open => { root.shelf-open(i); }
+                drag => { root.shelf-drag(i); }
+                remove => { root.shelf-remove(i); }
             }
         }
 
@@ -2528,7 +2703,7 @@ export component Island inherits Window {
             width: min(root.place-w, root.island-w - 24px);
             // Room for the bar as far as it has come in: a card going as the
             // island folds keeps its whole place, the bar not coming back.
-            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
 

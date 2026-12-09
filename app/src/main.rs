@@ -57,6 +57,7 @@ mod pipe;
 mod power;
 mod search;
 mod settings;
+mod shelf;
 mod state;
 mod tray;
 mod update;
@@ -161,6 +162,12 @@ thread_local! {
     /// The island holds Esc (hotkeys.rs): it steps back alone, and the poll
     /// leaves Esc to it.
     static ESC_HELD: Cell<bool> = const { Cell::new(false) };
+    /// The shelf's parked files (shelf.rs) and their icons, as they came.
+    static SHELF: RefCell<shelf::Shelf> = RefCell::new(shelf::Shelf::default());
+    static SHELF_ICONS: RefCell<HashMap<std::path::PathBuf, Image>> = RefCell::new(HashMap::new());
+    /// When a file was last dragged out of the shelf: its own drag passing
+    /// over the island is no file coming in.
+    static DRAGGED_OUT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The island, for centring it again when the screens change.
     static ISLAND: RefCell<Option<slint::Weak<Island>>> = const { RefCell::new(None) };
     /// Centres the island a moment after the screens changed, once winit
@@ -436,6 +443,128 @@ fn one_line(text: &str) -> String {
 }
 
 /// A finished download, from downloads.rs' thread, with its file's icon.
+/// The shelf's files to the island, with the icons fetched so far.
+fn show_shelf(ui: &Island) {
+    let items: Vec<ShelfItem> = SHELF.with_borrow(|s| {
+        SHELF_ICONS.with_borrow(|icons| {
+            s.items()
+                .iter()
+                .map(|p| ShelfItem { name: shelf::name(p).into(), icon: icons.get(p).cloned().unwrap_or_default() })
+                .collect()
+        })
+    });
+    ui.set_shelf(ModelRc::new(VecModel::from(items)));
+}
+
+/// A file dropped on the island goes on the shelf; its icon follows from a
+/// thread of its own, as a download's does.
+fn park(ui: &Island, path: std::path::PathBuf) {
+    if !SHELF.with_borrow_mut(|s| s.park(path.clone())) {
+        return;
+    }
+    show_shelf(ui);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        apps::com();
+        const PX: u32 = 64;
+        let Some(pixels) = apps::icon(&path.display().to_string(), PX as i32) else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, PX, PX);
+            SHELF_ICONS.with_borrow_mut(|i| i.insert(path, Image::from_rgba8_premultiplied(buffer)));
+            show_shelf(&ui);
+        });
+    });
+}
+
+/// Takes `path` off the shelf.
+fn unpark(ui: &Island, path: &std::path::Path) {
+    if SHELF.with_borrow_mut(|s| s.take(path)) {
+        SHELF_ICONS.with_borrow_mut(|i| i.remove(path));
+        show_shelf(ui);
+    }
+}
+
+fn shelf_path(index: i32) -> Option<std::path::PathBuf> {
+    SHELF.with_borrow(|s| s.items().get(usize::try_from(index).ok()?).cloned())
+}
+
+/// Files coming over the island and dropped on it (winit's drop target), and
+/// the shelf's buttons.
+fn wire_shelf(ui: &Island) {
+    use slint::winit_030::winit::event::WindowEvent;
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        // Its own file passing over the island as it is dragged out.
+        let own = DRAGGED_OUT.get().is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        if let Some(ui) = weak.upgrade() {
+            match event {
+                WindowEvent::HoveredFile(_) if !own => ui.set_shelf_hover(true),
+                WindowEvent::HoveredFileCancelled => ui.set_shelf_hover(false),
+                WindowEvent::DroppedFile(path) => {
+                    ui.set_shelf_hover(false);
+                    if !own {
+                        park(&ui, path.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        slint::winit_030::EventResult::Propagate
+    });
+    ui.on_shelf_open(|index| {
+        if let Some(path) = shelf_path(index) {
+            apps::open(&path.display().to_string());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_shelf_remove(move |index| {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), shelf_path(index)) {
+            unpark(&ui, &path);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_shelf_drag(move |index| {
+        let Some(path) = shelf_path(index) else { return };
+        let weak = weak.clone();
+        // Out of Slint's pointer event first: the shell's drag loop runs
+        // until the button goes up.
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                drag_out(&ui, &path);
+            }
+        });
+    });
+}
+
+/// Drags a parked file out. Nimbus stands still meanwhile (the shell's loop
+/// runs on this thread, the pointer poll does not), so the island lets the
+/// pointer through for the time of it: else it would take the drop meant
+/// for what lies under it. Dropped somewhere, the file leaves the shelf (the
+/// owner, 2026-12-08); it stays where it lies, only a copy is offered.
+fn drag_out(ui: &Island, path: &std::path::Path) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.window().with_winit_window(|w| {
+        let _ = w.set_cursor_hittest(false);
+    });
+    DRAGGED_OUT.set(Some(Instant::now()));
+    let dropped = shelf::drag_out(HWND.get(), path);
+    DRAGGED_OUT.set(Some(Instant::now()));
+    ui.set_shelf_hover(false);
+    // As it was: the poll turns it off once it finds the pointer gone.
+    ui.window().with_winit_window(|w| {
+        let _ = w.set_cursor_hittest(true);
+    });
+    // The shell held the mouse: Slint never saw the button go up.
+    let away = slint::LogicalPosition::new(-1.0, -1.0);
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: away, button: PointerEventButton::Left });
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    match dropped {
+        Ok(true) => unpark(ui, path),
+        Ok(false) => {}
+        Err(err) => log::line(format!("shelf: {} could not be dragged out: {err}", path.display())),
+    }
+}
+
 fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(Vec<u8>, u32)>) {
     if !CONFIG.with_borrow(|c| c.show_downloads) {
         return;
@@ -2092,6 +2221,9 @@ fn main() -> Result<(), slint::PlatformError> {
         log::line(format!("island: its style could not wait for the window: {err}"));
     }
 
+
+    wire_shelf(&island);
+
     // The pointer is read 60 times a second: a click-through window hears
     // nothing of it. Over the island the window takes the mouse and opens.
     let poll = Timer::default();
@@ -2220,6 +2352,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if !pinned_open {
                 MODEL.with_borrow_mut(|m| if inside { m.mouse_entered() } else { m.mouse_left(Instant::now()) });
                 apply(&ui);
+            }
+            // A parked file moved or deleted since leaves the shelf as the
+            // island opens.
+            if inside && SHELF.with_borrow_mut(|s| s.forget_gone(|p| p.exists())) {
+                show_shelf(&ui);
             }
             ui.window().with_winit_window(|w| {
                 let _ = w.set_cursor_hittest(inside);
