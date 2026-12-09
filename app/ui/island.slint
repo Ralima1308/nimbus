@@ -2065,7 +2065,7 @@ export component Island inherits Window {
     // The open island's height for what stands under the settings: Spotify's
     // panel stays as tall as the card beside it while the island grows to the
     // settings (the owner, 2026-12-04: it stretched, the session's box did not).
-    property <length> content-h: root.dropping ? 160px : 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
+    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
         + (root.shelf-row ? root.shelf-h : 0);
 
     // Opening and folding: the island's size and corners and the orb head
@@ -2467,28 +2467,51 @@ export component Island inherits Window {
         // Spotify's panel, above Spotify's bar. Its files left to right, each
         // as wide as there is room for, down to its icon alone.
         Rectangle {
-            visible: root.shelf-in > 0;
+            visible: root.shelf-in > 0 && root.drop-in < 1;
             x: 12px;
-            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - self.height + (1 - root.shelf-in) * root.music-slide;
+            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
             width: min(root.inner-w, root.island-w - 24px);
-            // As a row 56 px; while files come over it, the whole place.
-            height: 56px + max(0, min(root.island-h, root.content-h) - 54px - 56px) * root.drop-in;
+            height: 56px;
+            border-radius: 10px;
+            clip: true;
+            background: #141518;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown) * root.shelf-in * (1 - root.drop-in);
+            property <length> chip-w: root.shelf.length == 0 ? 0 : min(160px, (self.width - 16px - 6px * (root.shelf.length - 1)) / root.shelf.length);
+            for item[i] in root.shelf : ShelfChip {
+                x: 8px + i * (parent.chip-w + 6px);
+                y: 8px;
+                width: parent.chip-w;
+                item: item;
+                open => { root.shelf-open(i); }
+                drag => { root.shelf-drag(i); }
+                remove => { root.shelf-remove(i); }
+            }
+        }
+        // Files dragged over the island: the shelf takes the whole place, a
+        // crossfade with what stood there (the owner, 2026-12-09: growing
+        // over it, the two ran into each other). The files parked already
+        // on top, where to let go under them.
+        Rectangle {
+            visible: root.drop-in > 0;
+            x: 12px;
+            y: 42px;
+            width: min(root.inner-w, root.island-w - 24px);
+            height: max(0, min(root.island-h, root.content-h) - 42px - 12px);
             border-radius: 10px;
             clip: true;
             background: #141518;
             border-width: 1px;
-            border-color: root.shelf-hover ? #3b9eff : transparent;
-            animate border-color { duration: 150ms; }
+            border-color: #3b9eff;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown) * root.shelf-in;
+            opacity: min(self.kept, root.content-shown) * root.drop-in;
             // While files come over it: where to let go, under the files
             // parked already.
             Rectangle {
                 y: root.shelf.length == 0 ? 0 : 48px;
                 height: parent.height - self.y;
-                opacity: root.shelf.length == 0 || root.dropping ? 1 : 0;
-                animate opacity { duration: 150ms; }
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
@@ -2518,9 +2541,6 @@ export component Island inherits Window {
                 y: 8px;
                 width: parent.chip-w;
                 item: item;
-                open => { root.shelf-open(i); }
-                drag => { root.shelf-drag(i); }
-                remove => { root.shelf-remove(i); }
             }
         }
 
@@ -2535,7 +2555,7 @@ export component Island inherits Window {
         }
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
-        if root.card == CardKind.none && !root.dnd-shown && !root.note-open && !root.dropping && root.ov-other != "" : HorizontalLayout {
+        if root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px;
             // Clear of the buttons at the top right, and of what uses the
@@ -2545,7 +2565,7 @@ export component Island inherits Window {
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown);
+            opacity: min(self.kept, root.content-shown) * (1 - root.drop-in);
             Rectangle {
                 y: 4px;
                 width: 7px;
