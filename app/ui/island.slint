@@ -2020,8 +2020,14 @@ export component Island inherits Window {
     property <length> shelf-h: 56px + 8px;
     property <float> shelf-in: 0;
     animate shelf-in { duration: 240ms; easing: ease-in-out; }
+    // The row as the island's height counts it: followed only while the
+    // island is open, as Spotify's bar is. Files dragged over the island and
+    // away again fold it as they leave; the row going at the same moment
+    // pulled the folding island's content up halfway (the owner, 2026-12-09).
+    property <bool> shelf-row;
     function follow-shelf() {
         if root.open {
+            root.shelf-row = root.shelf-shown;
             root.shelf-in = root.shelf-shown ? 1 : 0;
         }
     }
@@ -2052,7 +2058,7 @@ export component Island inherits Window {
     // panel stays as tall as the card beside it while the island grows to the
     // settings (the owner, 2026-12-04: it stretched, the session's box did not).
     property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
-        + (root.shelf-shown ? root.shelf-h : 0);
+        + (root.shelf-row ? root.shelf-h : 0);
 
     // Opening and folding: the island's size and corners and the orb head
     // for these, and main.rs moves them there frame by frame (motion::Shape):
