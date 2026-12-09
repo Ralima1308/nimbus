@@ -1986,7 +1986,7 @@ export component Island inherits Window {
     // cut while the island grew). So do a notification and an agent's
     // question or approval, to be read in full (the owner, 2026-12-07).
     property <bool> music-open: root.music && !root.note-open
-        && !root.dnd-shown && root.card == CardKind.none;
+        && !root.dnd-shown && root.card == CardKind.none && !root.dropping;
     property <bool> side-music: root.music-open && !root.only-music;
     // Spotify's bar and panel never just appear or go (the owner, 2026-12-01:
     // "immer mit Animationen arbeiten"): each fades and slides 12 px in its
@@ -2025,13 +2025,21 @@ export component Island inherits Window {
     // away again fold it as they leave; the row going at the same moment
     // pulled the folding island's content up halfway (the owner, 2026-12-09).
     property <bool> shelf-row;
+    // Files dragged over the island: it shows the shelf alone, as large as
+    // a card, the session, the orb and Spotify aside, so there is one place
+    // to let go (the owner, 2026-12-09). Followed while open, as the row.
+    property <bool> dropping;
     function follow-shelf() {
         if root.open {
             root.shelf-row = root.shelf-shown;
+            root.dropping = root.shelf-hover && root.shelf-shown;
             root.shelf-in = root.shelf-shown ? 1 : 0;
         }
     }
     changed shelf-shown => { root.follow-shelf(); }
+    changed shelf-hover => { root.follow-shelf(); }
+    property <float> drop-in: root.dropping ? 1 : 0;
+    animate drop-in { duration: 240ms; easing: ease-in-out; }
     property <length> music-slide: root.reduce-motion ? 0 : 12px;
     property <length> side-w: 180px;
     // 12 px between the two, as from the island's sides (the owner,
@@ -2057,7 +2065,7 @@ export component Island inherits Window {
     // The open island's height for what stands under the settings: Spotify's
     // panel stays as tall as the card beside it while the island grows to the
     // settings (the owner, 2026-12-04: it stretched, the session's box did not).
-    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
+    property <length> content-h: root.dropping ? 160px : 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
         + (root.shelf-row ? root.shelf-h : 0);
 
     // Opening and folding: the island's size and corners and the orb head
@@ -2093,7 +2101,7 @@ export component Island inherits Window {
     changed orb-w-to => { root.shape-moved(); }
     // Open, a card takes the orb's place: the note, do not disturb's card,
     // a notification's (its logo). main.rs keeps the orb still behind it.
-    out property <bool> orb-hidden: root.open && !root.settings && (root.note-open || root.card == CardKind.notice
+    out property <bool> orb-hidden: root.open && !root.settings && (root.note-open || root.dropping || root.card == CardKind.notice
         || (root.dnd-shown && root.card == CardKind.none));
     changed orb-hidden => { root.shape-moved(); }
     // The open content fades in and out with the island (200 ms). Opening, it waits 120 ms for the island to grow
@@ -2461,9 +2469,10 @@ export component Island inherits Window {
         Rectangle {
             visible: root.shelf-in > 0;
             x: 12px;
-            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
+            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - self.height + (1 - root.shelf-in) * root.music-slide;
             width: min(root.inner-w, root.island-w - 24px);
-            height: 56px;
+            // As a row 56 px; while files come over it, the whole place.
+            height: 56px + max(0, min(root.island-h, root.content-h) - 54px - 56px) * root.drop-in;
             border-radius: 10px;
             clip: true;
             background: #141518;
@@ -2473,9 +2482,12 @@ export component Island inherits Window {
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
             opacity: min(self.kept, root.content-shown) * root.shelf-in;
-            // Empty while files come over it: where to let go.
+            // While files come over it: where to let go, under the files
+            // parked already.
             Rectangle {
-                opacity: root.shelf.length == 0 ? 1 : 0;
+                y: root.shelf.length == 0 ? 0 : 48px;
+                height: parent.height - self.y;
+                opacity: root.shelf.length == 0 || root.dropping ? 1 : 0;
                 animate opacity { duration: 150ms; }
                 HorizontalLayout {
                     alignment: center;
@@ -2523,7 +2535,7 @@ export component Island inherits Window {
         }
         // Open without a card: the session the orb shows, in focus (board
         // "Nimbus · Übersicht", direction A), the others in a line above.
-        if root.card == CardKind.none && !root.dnd-shown && !root.note-open && root.ov-other != "" : HorizontalLayout {
+        if root.card == CardKind.none && !root.dnd-shown && !root.note-open && !root.dropping && root.ov-other != "" : HorizontalLayout {
             x: 112px;
             y: 13px;
             // Clear of the buttons at the top right, and of what uses the
@@ -2712,6 +2724,7 @@ export component Island inherits Window {
             height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
+            opacity: 1 - root.drop-in;
 
             // The card going (motion.rs): its picture fades out where it stood,
             // rising when a card of its kind takes its place. Under the cards, so
