@@ -168,6 +168,9 @@ thread_local! {
     /// When a file was last dragged out of the shelf: its own drag passing
     /// over the island is no file coming in.
     static DRAGGED_OUT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Windows said files are over the island, since the pointer came in
+    /// with the button down (`expect_files`).
+    static FILES_CAME: Cell<bool> = const { Cell::new(false) };
     /// The island, for centring it again when the screens change.
     static ISLAND: RefCell<Option<slint::Weak<Island>>> = const { RefCell::new(None) };
     /// Centres the island a moment after the screens changed, once winit
@@ -476,6 +479,25 @@ fn park(ui: &Island, path: std::path::PathBuf) {
     });
 }
 
+/// The pointer came over the island with the button down: something is
+/// dragged, most likely files. The island opens as the shelf at once, not
+/// first with the session it then fades out (the owner, 2026-12-09: Windows
+/// tells of the files only once the island has opened, and moved in and out
+/// the two showed through each other). Should Windows tell of no files (a
+/// window dragged over it), the island turns back.
+fn expect_files(ui: &Island) {
+    FILES_CAME.set(false);
+    ui.set_shelf_hover(true);
+    let weak = ui.as_weak();
+    Timer::single_shot(Duration::from_millis(800), move || {
+        if let Some(ui) = weak.upgrade() {
+            if !FILES_CAME.get() {
+                ui.set_shelf_hover(false);
+            }
+        }
+    });
+}
+
 /// Takes `path` off the shelf.
 fn unpark(ui: &Island, path: &std::path::Path) {
     if SHELF.with_borrow_mut(|s| s.take(path)) {
@@ -498,7 +520,10 @@ fn wire_shelf(ui: &Island) {
         let own = DRAGGED_OUT.get().is_some_and(|at| at.elapsed() < Duration::from_millis(500));
         if let Some(ui) = weak.upgrade() {
             match event {
-                WindowEvent::HoveredFile(_) if !own => ui.set_shelf_hover(true),
+                WindowEvent::HoveredFile(_) if !own => {
+                    FILES_CAME.set(true);
+                    ui.set_shelf_hover(true);
+                }
                 WindowEvent::HoveredFileCancelled => ui.set_shelf_hover(false),
                 WindowEvent::DroppedFile(path) => {
                     ui.set_shelf_hover(false);
@@ -2349,6 +2374,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             over.set(inside);
+            if inside && pressed(VK_LBUTTON) {
+                expect_files(&ui);
+            }
             if !pinned_open {
                 MODEL.with_borrow_mut(|m| if inside { m.mouse_entered() } else { m.mouse_left(Instant::now()) });
                 apply(&ui);
