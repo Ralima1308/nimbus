@@ -57,6 +57,7 @@ mod pipe;
 mod power;
 mod search;
 mod settings;
+mod calendar;
 mod shelf;
 mod state;
 mod tray;
@@ -171,6 +172,14 @@ thread_local! {
     /// Windows said files are over the island, since the pointer came in
     /// with the button down (`expect_files`).
     static FILES_CAME: Cell<bool> = const { Cell::new(false) };
+    /// The calendar's appointments around now (calendar.rs), as last fetched.
+    static APPOINTMENTS: RefCell<Vec<calendar::Appointment>> = const { RefCell::new(Vec::new()) };
+    /// Which fetch is the latest (one for a link since removed is dropped),
+    /// whether it is under way, and what went wrong with the last.
+    static CAL_ASKED: Cell<u32> = const { Cell::new(0) };
+    static CAL_LOADING: Cell<bool> = const { Cell::new(false) };
+    static CAL_ERROR: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static CAL_TIMER: Timer = Timer::default();
     /// The island, for centring it again when the screens change.
     static ISLAND: RefCell<Option<slint::Weak<Island>>> = const { RefCell::new(None) };
     /// Centres the island a moment after the screens changed, once winit
@@ -996,6 +1005,34 @@ fn wire_prefs(island: &Island) {
                     settings::save(c);
                 });
             });
+            let weak = island.as_weak();
+            window.on_calendar_paste(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                match apps::paste().as_deref().and_then(calendar::web_link) {
+                    Some(link) => {
+                        CONFIG.with_borrow_mut(|c| {
+                            c.calendar = link;
+                            settings::save(c);
+                        });
+                        CAL_ERROR.set(None);
+                        fetch_calendar(&ui);
+                    }
+                    None => {
+                        CAL_ERROR.set(Some("Kein Link in der Zwischenablage"));
+                        show_calendar(&ui);
+                    }
+                }
+            });
+            let weak = island.as_weak();
+            window.on_calendar_remove(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                CONFIG.with_borrow_mut(|c| {
+                    c.calendar.clear();
+                    settings::save(c);
+                });
+                CAL_ERROR.set(None);
+                fetch_calendar(&ui);
+            });
             window.on_show_downloads_toggled(|on| {
                 CONFIG.with_borrow_mut(|c| {
                     c.show_downloads = on;
@@ -1167,12 +1204,112 @@ fn close_settings(ui: &Island) {
     });
 }
 
+/// The calendar fetched anew from its link (calendar.rs) on a thread of its
+/// own; the last appointments stay while it fails.
+fn fetch_calendar(ui: &Island) {
+    let link = CONFIG.with_borrow(|c| c.calendar.clone());
+    let asked = CAL_ASKED.get().wrapping_add(1);
+    CAL_ASKED.set(asked);
+    if link.is_empty() {
+        CAL_LOADING.set(false);
+        APPOINTMENTS.with_borrow_mut(Vec::clear);
+        show_calendar(ui);
+        return;
+    }
+    CAL_LOADING.set(true);
+    show_calendar(ui);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let host = calendar::host(&link);
+        let now = calendar::now();
+        let got = calendar::fetch(&link).map(|text| {
+            let mut zones = calendar::WindowsZones::default();
+            let (list, shape) =
+                calendar::appointments(&text, now - 86_400, now + 2 * 86_400, &mut |zone, wall| zones.utc(zone, wall));
+            log::line(format!(
+                "calendar from {host}: {} events, {} series ({} left out), zones {:?}, unknown zones {:?}, {} appointments around now",
+                shape.events,
+                shape.series,
+                shape.skipped,
+                shape.zones,
+                zones.unknown,
+                list.len()
+            ));
+            list
+        });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if CAL_ASKED.get() != asked {
+                return;
+            }
+            CAL_LOADING.set(false);
+            match got {
+                Ok(list) => {
+                    APPOINTMENTS.set(list);
+                    CAL_ERROR.set(None);
+                }
+                Err(err) => {
+                    log::line(format!("calendar from {host}: {err}"));
+                    CAL_ERROR.set(Some(if err == calendar::NOT_A_CALENDAR { "Kein Kalender unter dem Link" } else { "Nicht erreichbar" }));
+                }
+            }
+            show_calendar(&ui);
+        });
+    });
+}
+
+/// The appointments where they show: the folded island's line ten minutes
+/// before one, the open island's next two today, and the settings' row.
+fn show_calendar(ui: &Island) {
+    let now = calendar::now();
+    let today = calendar::local(now).day;
+    let (line, agenda, left) = APPOINTMENTS.with_borrow(|list| {
+        let line = calendar::soon(list, now).map(|(a, minutes)| match minutes {
+            0 => format!("{} · jetzt", a.title),
+            m => format!("{} · in {m} min", a.title),
+        });
+        let today: Vec<&calendar::Appointment> =
+            calendar::ahead(list, now).filter(|a| calendar::local(a.start).day == today).collect();
+        let agenda: Vec<AgendaItem> = today
+            .iter()
+            .take(2)
+            .map(|a| {
+                let at = calendar::local(a.start);
+                AgendaItem {
+                    time: format!("{:02}:{:02}", at.second / 3600, at.second / 60 % 60).into(),
+                    title: a.title.as_str().into(),
+                }
+            })
+            .collect();
+        (line, agenda, today.len())
+    });
+    act(ui, |m, now| {
+        m.set_appointment(line, now);
+        vec![]
+    });
+    ui.set_agenda(ModelRc::new(VecModel::from(agenda)));
+    let prefs = ui.global::<Prefs>();
+    let host = CONFIG.with_borrow(|c| if c.calendar.is_empty() { String::new() } else { calendar::host(&c.calendar) });
+    let error = CAL_ERROR.get();
+    prefs.set_calendar_failed(error.is_some());
+    prefs.set_calendar_host(host.as_str().into());
+    let note = match (error, host.is_empty(), CAL_LOADING.get(), left) {
+        (Some(error), ..) => error.to_string(),
+        (None, true, ..) => String::new(),
+        (None, false, true, _) => "Wird geladen ...".into(),
+        (None, false, false, 0) => "Heute keine Termine mehr".into(),
+        (None, false, false, 1) => "Heute noch 1 Termin".into(),
+        (None, false, false, n) => format!("Heute noch {n} Termine"),
+    };
+    prefs.set_calendar_note(note.into());
+}
+
 /// Shows the time, and the date for the open idle island, and wakes again
 /// just after the next minute begins.
 fn tick_clock(ui: &Island) {
     let (time, next) = clock::now(CLOCK24.get());
     TIME.set(time);
     ui.set_today(clock::today().into());
+    show_calendar(ui);
     show_middle(ui, motion_effects());
     let weak = ui.as_weak();
     CLOCK.with(|t| {
@@ -1196,6 +1333,7 @@ fn show_middle(ui: &Island, effects: bool) {
         // What was missed, white as a calm session's line.
         state::Folded::Back(line) => middle::Content::Session(state::Orb::Idle, line),
         state::Folded::Session(orb, line) => middle::Content::Session(orb, line),
+        state::Folded::Appointment(line) => middle::Content::Appointment(line),
         state::Folded::Song(song) => middle::Content::Song(song),
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
     };
@@ -1355,6 +1493,7 @@ fn middle_layer(layer: &middle::Layer, cells: &VecModel<ClockCell>) -> MiddleLay
         middle::Content::Session(orb, line) => (MiddleKind::Session, line.clone(), *orb),
         middle::Content::Song(song) => (MiddleKind::Song, song.clone(), state::Orb::Idle),
         middle::Content::Dnd(left) => (MiddleKind::Dnd, left.clone(), state::Orb::Idle),
+        middle::Content::Appointment(line) => (MiddleKind::Appointment, line.clone(), state::Orb::Idle),
         middle::Content::Power(power) => {
             let (text, orb) = power_line(*power);
             (MiddleKind::Power, text, orb)
@@ -2082,6 +2221,21 @@ fn main() -> Result<(), slint::PlatformError> {
         island.set_mid_gone_cells(ModelRc::from(gone.clone()));
     });
     tick_clock(&island);
+    // The calendar a little after the start, then every quarter of an hour.
+    let weak = island.as_weak();
+    Timer::single_shot(Duration::from_secs(5), move || {
+        if let Some(ui) = weak.upgrade() {
+            fetch_calendar(&ui);
+        }
+    });
+    let weak = island.as_weak();
+    CAL_TIMER.with(|t| {
+        t.start(TimerMode::Repeated, Duration::from_secs(15 * 60), move || {
+            if let Some(ui) = weak.upgrade() {
+                fetch_calendar(&ui);
+            }
+        })
+    });
     let weak_tray = island.as_weak();
     tray::start(move |action| {
         let _ = weak_tray.upgrade_in_event_loop(move |ui| match action {

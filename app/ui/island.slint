@@ -314,7 +314,7 @@ component Gear inherits Rectangle {
 }
 
 // What stands in the middle of the folded island (middle.rs).
-export enum MiddleKind { clock, session, song, dnd, power }
+export enum MiddleKind { clock, session, song, dnd, power, appointment }
 
 // A cell of the clock: a digit in a window of its own, where it turns over
 // from top to bottom (`turn`: -1 above its window, 0 in place, the old digit
@@ -336,6 +336,18 @@ export struct MiddleLayer {
     level: float,
     dx: length,
     opacity: float,
+}
+
+// A calendar page: its frame, the two rings on top and the line under them.
+component CalendarGlyph inherits Path {
+    in property <color> ink;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.ink;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M6 4.5H18A2.5 2.5 0 0 1 20.5 7V18A2.5 2.5 0 0 1 18 20.5H6A2.5 2.5 0 0 1 3.5 18V7A2.5 2.5 0 0 1 6 4.5Z M3.5 9.5H20.5 M8 2.5V6 M16 2.5V6";
 }
 
 // The folded island's middle: the moon and the minutes left, the session's
@@ -364,6 +376,12 @@ component MiddleLine inherits Rectangle {
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
+        if root.layer.kind == MiddleKind.appointment : CalendarGlyph {
+            y: (root.height - 14px) / 2;
+            width: 14px;
+            height: 14px;
+            ink: #f5f6f8;
+        }
         if root.layer.kind == MiddleKind.dnd : Moon {
             y: (root.height - 16px) / 2;
             width: 16px;
@@ -481,6 +499,12 @@ component HeaderButton inherits Pressable {
 }
 
 // A file parked on the shelf.
+// An appointment in the open island's calm card: "09:30", "Daily".
+export struct AgendaItem {
+    time: string,
+    title: string,
+}
+
 export struct ShelfItem {
     name: string,
     icon: image,
@@ -931,6 +955,13 @@ export global Prefs {
     callback show-capture-toggled(bool);
     callback show-power-toggled(bool);
     callback show-downloads-toggled(bool);
+    // The calendar (calendar.rs): the link's host, empty without one, and a
+    // line on how it stands ("3 Termine heute", or what went wrong).
+    in property <string> calendar-host;
+    in property <string> calendar-note;
+    in property <bool> calendar-failed;
+    callback calendar-paste();
+    callback calendar-remove();
 
     // Updates (update.rs): this version, and where a check stands: 0 not
     // asked, 1 asking, 2 up to date, 3 `update-version` is out, 4 installing,
@@ -1382,6 +1413,45 @@ component PrefsPanel inherits Rectangle {
                     last: true;
                     checked <=> Prefs.show-downloads;
                     toggled(on) => { Prefs.show-downloads-toggled(on); }
+                }
+            }
+            Rectangle { height: 6px; }
+            SectionTitle { text: "KALENDER"; }
+            Section {
+                // The published calendar's link, taken from the clipboard:
+                // it lets anyone read the calendar, so it is never shown,
+                // only its host.
+                SettingRow {
+                    label: "Outlook-Kalender";
+                    last: true;
+                    // As wide for both words, so it never jumps.
+                    cal-button := Pill {
+                        width: 120px;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        size: 12px;
+                        text: Prefs.calendar-host == "" ? "Link einfügen" : "Entfernen";
+                        ink: #c9ccd2;
+                        clicked => {
+                            if Prefs.calendar-host == "" {
+                                Prefs.calendar-paste();
+                            } else {
+                                Prefs.calendar-remove();
+                            }
+                        }
+                    }
+                    Text {
+                        x: 150px;
+                        width: cal-button.x - self.x - 10px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        text: Prefs.calendar-note;
+                        color: Prefs.calendar-failed ? #ff8a84 : #8e939c;
+                        font-size: 12px;
+                        overflow: elide;
+                        animate color { duration: 200ms; }
+                    }
                 }
             }
         }
@@ -1978,10 +2048,14 @@ export component Island inherits Window {
     in property <bool> calm;
     // Today, beside the orb in the calm card: "Donnerstag, 4. Dezember".
     in property <string> today;
+    // The next appointments under the date (calendar.rs), at most two: the
+    // calm card grows by their lines.
+    in property <[AgendaItem]> agenda;
+    property <bool> agenda-shown: root.agenda.length > 0;
     // With only a song (no session) the empty card goes too: the island is
     // the button row and Spotify's bar, 98 px (the owner, 2026-12-01).
-    property <bool> only-music: root.calm && root.music;
-    property <length> calm-cut: root.only-music ? 114px : root.calm ? 48px : 0;
+    property <bool> only-music: root.calm && root.music && !root.agenda-shown;
+    property <length> calm-cut: root.only-music ? 114px : root.calm ? (root.agenda-shown ? 48px - root.agenda.length * 20px : 48px) : 0;
     // A song beside something to show: the card place keeps about 70 % at
     // the left, Spotify stands in a panel at the right, as tall as the card
     // (the owner, 2026-12-01: horizontal instead of a bar underneath).
@@ -2958,14 +3032,47 @@ export component Island inherits Window {
                 // the date then).
                 if root.ov-who == "" : Text {
                     x: 100px;
+                    y: root.agenda-shown ? 13px : 0;
                     width: parent.width - 118px;
-                    height: parent.height;
+                    height: root.agenda-shown ? 22px : parent.height;
                     vertical-alignment: center;
                     text: root.today;
                     color: #f5f6f8;
                     font-size: 15px;
                     font-weight: 600;
                     overflow: elide;
+                    animate y { duration: root.fade; easing: ease-in-out; }
+                }
+                // The appointments still to come today, time and title.
+                for item[i] in root.ov-who == "" ? root.agenda : [] : Rectangle {
+                    x: 100px;
+                    y: 38px + i * 20px;
+                    width: parent.width - 118px;
+                    height: 20px;
+                    property <float> shown: 0;
+                    init => { self.shown = 1; }
+                    animate shown { duration: root.fade; easing: ease-in-out; }
+                    opacity: self.shown;
+                    Text {
+                        x: 0;
+                        width: 44px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: item.time;
+                        color: #8e939c;
+                        font-size: 13px;
+                        font-family: "Cascadia Mono";
+                    }
+                    Text {
+                        x: 50px;
+                        width: parent.width - 50px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: item.title;
+                        color: #c9ccd2;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
                 }
                 if root.ov-who != "" : Rectangle {
                     x: 100px;

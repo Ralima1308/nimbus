@@ -450,6 +450,9 @@ pub struct Model {
     missed: Missed,
     /// Back: what was missed, and until when it stands.
     back: Option<(String, Instant)>,
+    /// An appointment about to begin or just begun (calendar.rs, `soon`):
+    /// "Daily · in 10 min".
+    appointment: Option<String>,
     /// How often the orb has glanced at a notification without a card.
     glances: u32,
     /// A full-screen app is in front (main.rs's game mode).
@@ -476,6 +479,8 @@ pub enum Folded {
     Power(Power),
     /// Back after being away: what was missed (`Missed::line`).
     Back(String),
+    /// An appointment about to begin: "Daily · in 10 min".
+    Appointment(String),
     Session(Orb, String),
     Song(String),
     Clock,
@@ -521,6 +526,7 @@ impl Model {
             away: false,
             missed: Missed::default(),
             back: None,
+            appointment: None,
             glances: 0,
             full_screen: false,
         }
@@ -810,6 +816,21 @@ impl Model {
         }
     }
 
+    /// An appointment comes up or goes (calendar.rs, `soon`): its coming
+    /// brings a hidden island back and keeps it on screen, as music does,
+    /// until the appointment has begun a few minutes ago.
+    pub fn set_appointment(&mut self, line: Option<String>, now: Instant) {
+        let was = self.appointment.is_some();
+        self.appointment = line;
+        let is = self.appointment.is_some();
+        if is && !was && !self.full_screen {
+            self.reveal(now);
+        }
+        if was && !is {
+            self.start_minute(now);
+        }
+    }
+
     /// A full-screen app came to the front or went (main.rs's game mode):
     /// music then neither keeps nor brings the island over it, and its
     /// minute starts (the review of 2026-11-19: it stood over games).
@@ -857,6 +878,9 @@ impl Model {
             if *until > now {
                 return Folded::Back(line.clone());
             }
+        }
+        if let Some(line) = &self.appointment {
+            return Folded::Appointment(line.clone());
         }
         if let Some((orb, line)) = self.line() {
             return Folded::Session(orb, line);
@@ -974,7 +998,9 @@ impl Model {
         if self.hide_at.is_some_and(|at| at <= now) {
             self.hide_at = None;
             // Music keeps it on screen; its minute starts once the song pauses.
-            if self.view == View::Compact && !(self.playing() && self.dnd == Dnd::Off && !self.full_screen) {
+            if self.view == View::Compact
+                && !((self.playing() || self.appointment.is_some()) && self.dnd == Dnd::Off && !self.full_screen)
+            {
                 self.view = View::Hidden;
             }
         }
@@ -2308,6 +2334,27 @@ mod tests {
         assert_eq!(m.view(), View::Hidden, "loaded, not playing");
         m.set_song(song(true), now + HIDE_AFTER);
         assert_eq!(m.view(), View::Compact);
+    }
+
+    #[test]
+    fn an_appointment_brings_the_island_back_keeps_it_and_names_itself() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_entered();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        let t = now + HIDE_AFTER;
+        m.set_song(song(true), t);
+        m.set_appointment(Some("Daily · in 10 min".into()), t);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.folded(t), Folded::Appointment("Daily · in 10 min".into()), "before the song");
+        m.tick(t + HIDE_AFTER * 3);
+        assert_eq!(m.view(), View::Compact, "kept while it comes up");
+        m.set_song(None, t + HIDE_AFTER * 3);
+        m.set_appointment(None, t + HIDE_AFTER * 3);
+        m.tick(t + HIDE_AFTER * 4);
+        assert_eq!(m.view(), View::Hidden, "its minute ran once it went");
     }
 
     #[test]

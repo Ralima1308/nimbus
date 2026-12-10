@@ -136,6 +136,33 @@ fn shell(file: &str, args: Option<String>) {
     });
 }
 
+/// The text on the clipboard, None without one.
+pub fn paste() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let memory = GetClipboardData(CF_UNICODETEXT as u32);
+        let mut text = None;
+        if !memory.is_null() {
+            let from = GlobalLock(memory) as *const u16;
+            if !from.is_null() {
+                let mut len = 0;
+                while *from.add(len) != 0 {
+                    len += 1;
+                }
+                text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(from, len)));
+                GlobalUnlock(memory);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
 /// Puts `text` on the clipboard (the calculator's result).
 pub fn copy(text: &str) -> bool {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
