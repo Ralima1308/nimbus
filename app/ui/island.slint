@@ -2212,12 +2212,6 @@ export component Island inherits Window {
         background: root.picturing ? #00000001 : transparent;
     }
 
-    // The neck between the island and the search bar's drop (search.rs),
-    // and where the island's bottom edge stands for it.
-    in property <string> neck-fill;
-    in property <string> neck-sides;
-    out property <length> island-bottom: body.y + body.height;
-
     body := Rectangle {
         x: (root.width - root.island-w) / 2;
         y: root.shown ? -1px : -self.height - 2px;
@@ -3484,28 +3478,5 @@ export component Island inherits Window {
             opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
             animate opacity { duration: 220ms; }
         }
-    }
-
-    // The neck lies over the island's key line, so the drop flows out of it.
-    if root.neck-fill != "" : Path {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
-        commands: root.neck-fill;
-        fill: black;
-    }
-    if root.neck-sides != "" : Path {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
-        commands: root.neck-sides;
-        stroke: #ffffff1c;
-        stroke-width: 1px;
     }
 }

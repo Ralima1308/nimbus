@@ -1,9 +1,7 @@
-// The search bar (Alt+Space, board "Nimbus · Suche"): a window of its own,
-// as wide as the island's, at the same place and lying just behind it, so
-// the drop that comes out of the island is hidden while it is still in it.
-// The neck between them is the island's (island.slint): it lies over the
-// island's key line. search.rs sets the bar's place and size frame by frame
-// (motion::search_bar), in px that match the island window's.
+// The search bar (Alt+Space, board "Nimbus · Suche"): a window of its own
+// in the middle of the screen (search.rs places it). search.rs sets the
+// bar's place, size and opacity frame by frame as it comes up and goes
+// (motion::search_bar).
 //
 // Typing, the bar grows down into one body with the hits (board A): the
 // best hit on top, then each group under its label. Up and Down pick a hit,
@@ -127,8 +125,8 @@ export component SearchWindow inherits Window {
     in property <length> bar-w;
     in property <length> bar-h;
     in property <length> list-h;
-    // The field's content, 0 to 1.
-    in property <float> content;
+    // The whole bar's opacity, 0 to 1, as it comes up and goes.
+    in property <float> shown;
     in-out property <string> query;
     in property <[SearchRow]> rows;
     in property <int> picked;
@@ -155,6 +153,7 @@ export component SearchWindow inherits Window {
         height: root.bar-h + root.list-h;
         border-radius: min(self.height / 2, 22px);
         background: black;
+        opacity: root.shown;
         // The island's key line.
         border-width: 1px;
         border-color: #ffffff1c;
@@ -162,7 +161,6 @@ export component SearchWindow inherits Window {
         Rectangle {
             y: 0;
             height: root.bar-h;
-            opacity: root.content;
             Path {
                 x: 18px;
                 y: (parent.height - 16px) / 2;
@@ -232,7 +230,6 @@ export component SearchWindow inherits Window {
             height: self.preferred-height;
             padding: 6px;
             spacing: 2px;
-            opacity: root.content;
             if root.none : HorizontalLayout {
                 height: 40px;
                 padding-left: 14px;

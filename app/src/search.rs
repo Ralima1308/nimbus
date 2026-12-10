@@ -1,6 +1,8 @@
 // The search bar (Alt+Space, board "Nimbus · Suche"; plan in the owner's
-// memory, 2026-11-13). The bar drops out of the island and rests 10 px under
-// it (motion::search_bar), and takes the keyboard while it is up. Alt+Space
+// memory, 2026-11-13). It comes up in the middle of the screen the island
+// is on, a quarter of the way down, as Spotlight's (the owner, 2026-12-10:
+// no longer dropping out of the island), fading in (motion::search_bar),
+// and takes the keyboard while it is up. Alt+Space
 // again or Esc takes it back in and gives the keyboard back to the window
 // that had it; a click beside it or another window taking the keyboard
 // (Alt+Tab) takes it in too. Typing, it finds apps (finder.rs, apps.rs) and
@@ -9,11 +11,8 @@
 // Down or the pointer pick one, Enter or a click opens it, Ctrl+Enter opens
 // a file's folder. A sum (calc.rs) shows its result instead; Enter copies it.
 //
-// The bar has a window of its own, made on first use: as wide as the
-// island's and at the same place, just behind it in the z-order, so the drop
-// is hidden while it is still inside the island. The neck between them is
-// drawn by the island (island.slint), over its key line. While the bar is up
-// the island stays folded on screen (Model::open_search).
+// The bar has a window of its own, made on first use, as large as the
+// island's; the rest of it lets the pointer through.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -124,19 +123,15 @@ fn leave(island: &Island, give_back: bool) {
     }
 }
 
+/// The bar's top in its window, at rest.
+const BAR_TOP: f32 = 16.0;
+
 fn open(island: &Island) {
-    crate::MODEL.with_borrow_mut(|m| m.open_search());
-    crate::apply(island);
     let Some(window) = window(island) else { return };
     let previous = unsafe { GetForegroundWindow() } as isize;
     // Never Nimbus' own windows: the keyboard would go nowhere.
     PREVIOUS.set(if previous == WINDOW_HWND.get() || previous == crate::HWND.get() { 0 } else { previous });
-    // Over the island, as large as it in pixels: taken again at every opening,
-    // since another resolution or scale changes the island's pixels while the
-    // bar's window, hidden, kept the ones of its first opening and stood left
-    // of the island (the owner, 2026-12-02).
-    window.window().set_size(island.window().size());
-    window.window().set_position(island.window().position());
+    place(&window, island);
     if let Err(err) = window.show() {
         log::line(format!("search: the bar's window does not show: {err}"));
         return;
@@ -188,23 +183,36 @@ fn run(island: &Island, up: bool) {
     }
 }
 
-/// The bar and the neck where they stand now.
+/// The bar's window centred on the screen the island is on, the bar a
+/// quarter of the way down. Its size in pixels is the island's, taken again
+/// at every opening: another resolution or scale changes them (the owner,
+/// 2026-12-02).
+fn place(window: &SearchWindow, island: &Island) {
+    let size = island.window().size();
+    window.window().set_size(size);
+    let screen = island.window().with_winit_window(|w| w.current_monitor().map(|m| (m.position(), m.size(), m.scale_factor())));
+    let Some(Some((at, screen, scale))) = screen else {
+        window.window().set_position(island.window().position());
+        return;
+    };
+    let x = at.x + (screen.width as i32 - size.width as i32) / 2;
+    let y = at.y + (screen.height as f32 * 0.25 - BAR_TOP * scale as f32) as i32;
+    window.window().set_position(slint::PhysicalPosition::new(x, y));
+}
+
+/// The bar where it stands now, coming up or going.
 fn draw(island: &Island) {
     let (up, start) = RUN.get();
     let ms = start.map_or(f32::INFINITY, |s| s.elapsed().as_secs_f32() * 1000.0);
-    let bar = motion::search_bar(ms, up);
-    let yb = island.get_island_bottom();
+    let (scale, shown) = motion::search_bar(ms, up);
     WINDOW.with_borrow(|w| {
         if let Some(w) = w {
-            w.set_bar_top(yb + bar.top);
-            w.set_bar_w(bar.w);
-            w.set_bar_h(bar.h);
-            w.set_content(bar.content);
+            w.set_bar_top(BAR_TOP + motion::BAR_H * (1.0 - scale) / 2.0);
+            w.set_bar_w(motion::BAR_W * scale);
+            w.set_bar_h(motion::BAR_H * scale);
+            w.set_shown(shown);
         }
     });
-    let (fill, sides) = motion::neck(crate::PANEL_W / 2.0, yb, &bar).unwrap_or_default();
-    island.set_neck_fill(fill.into());
-    island.set_neck_sides(sides.into());
     if ms < if up { motion::BAR_OPEN_MS } else { motion::BAR_CLOSE_MS } {
         return;
     }
@@ -220,8 +228,6 @@ fn draw(island: &Island) {
                 w.set_query("".into());
             }
         });
-        crate::MODEL.with_borrow_mut(|m| m.close_search(Instant::now()));
-        crate::apply(island);
     }
     match QUEUED.take() {
         Some(give_back) if up => close(island, give_back),

@@ -314,108 +314,25 @@ pub fn cards(before: Option<&Place>, after: &Place, open: bool) -> Motion {
     Motion { exit, entrance }
 }
 
-/// The search bar (Alt+Space, board "Nimbus · Suche", variant A of the
-/// prototype the owner picked on 2026-11-13): it drops out of the island as a
-/// drop, its neck tears, and it widens into the bar 10 px under the island,
-/// a little past its width and back (Liquid Glass's split, Spotlight's
-/// settle). Closing, it narrows into a drop again and flows back in.
+/// The search bar (Alt+Space) in the middle of the screen, as Spotlight's
+/// (the owner, 2026-12-10: no longer out of the island, the drop and its
+/// neck went with it). It comes up fading in from a little smaller and
+/// goes fading out, a little smaller again.
 pub const BAR_W: f32 = 560.0;
 pub const BAR_H: f32 = 44.0;
-/// The gap between the island's bottom edge and the bar at rest.
-pub const BAR_GAP: f32 = 10.0;
-/// The neck tears once the gap is this wide.
-const TEAR: f32 = 9.0;
-/// How long opening and closing run until all rests.
-pub const BAR_OPEN_MS: f32 = 1000.0;
-pub const BAR_CLOSE_MS: f32 = 400.0;
+/// How long coming up and going take.
+pub const BAR_OPEN_MS: f32 = 200.0;
+pub const BAR_CLOSE_MS: f32 = 140.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bar {
-    /// The bar's top below the island's bottom edge (negative: still in it).
-    pub top: f32,
-    pub w: f32,
-    pub h: f32,
-    /// The field's content, 0 to 1.
-    pub content: f32,
-}
-
-impl Bar {
-    pub const UP: Bar = Bar { top: BAR_GAP, w: BAR_W, h: BAR_H, content: 1.0 };
-    pub const GONE: Bar = Bar { top: 0.0, w: 0.0, h: 0.0, content: 0.0 };
-}
-
-/// From 0 before `from` to 1 after `from + length`.
-fn part(ms: f32, from: f32, length: f32) -> f32 {
-    ((ms - from) / length).clamp(0.0, 1.0)
-}
-
-/// The bar `ms` into opening or closing; at rest once the run has ended.
-pub fn search_bar(ms: f32, opening: bool) -> Bar {
+/// The bar `ms` into coming up or going: its scale and opacity.
+pub fn search_bar(ms: f32, opening: bool) -> (f32, f32) {
     if opening {
-        if ms >= BAR_OPEN_MS {
-            return Bar::UP;
-        }
-        let h = BAR_H * spring(ms, 320.0, 0.2);
-        Bar {
-            top: -20.0 + (BAR_GAP + 20.0) * spring(ms, 360.0, 0.22),
-            w: h + (BAR_W - BAR_H) * spring(ms - 110.0, 440.0, 0.18),
-            h,
-            content: part(ms, 240.0, 160.0),
-        }
+        let p = bezier([0.2, 0.0, 0.0, 1.0], (ms / BAR_OPEN_MS).clamp(0.0, 1.0));
+        (0.96 + 0.04 * p, p)
     } else {
-        if ms >= BAR_CLOSE_MS {
-            return Bar::GONE;
-        }
-        let narrow = bezier([0.45, 0.0, 0.2, 1.0], part(ms, 0.0, 220.0));
-        let h = BAR_H * (1.0 - bezier([0.4, 0.0, 1.0, 1.0], part(ms, 170.0, 200.0)));
-        Bar {
-            top: BAR_GAP - (BAR_GAP + 20.0) * bezier([0.4, 0.0, 0.6, 1.0], part(ms, 100.0, 260.0)),
-            w: h + (BAR_W - BAR_H) * (1.0 - narrow),
-            h,
-            content: 1.0 - part(ms, 0.0, 90.0),
-        }
+        let p = bezier([0.4, 0.0, 1.0, 1.0], (ms / BAR_CLOSE_MS).clamp(0.0, 1.0));
+        (1.0 - 0.02 * p, 1.0 - p)
     }
-}
-
-/// The neck between the island's bottom edge at `yb` and the bar (its top at
-/// `yb + bar.top`, centred on `cx`), as SVG path commands in the window's
-/// px: the filled shape, and its two sides for the key line. None once torn,
-/// or while there is no drop.
-pub fn neck(cx: f32, yb: f32, bar: &Bar) -> Option<(String, String)> {
-    if bar.h < 2.0 || bar.top >= TEAR {
-        return None;
-    }
-    // 1 while the drop touches the island, 0 as the neck tears.
-    let s = ((TEAR - bar.top) / TEAR).clamp(0.0, 1.0);
-    let top = yb + bar.top;
-    let r = bar.h / 2.0;
-    // The bar's half width at height y: a capsule.
-    let half = |y: f32| {
-        let d = (top + r - y).abs().min(r);
-        (bar.w / 2.0 - r) + (r * r - d * d).max(0.0).sqrt()
-    };
-    // The neck meets the drop a little below its top, where it is wide.
-    let foot = (top + (bar.h * 0.25).min(8.0)).max(yb + 2.0);
-    if foot >= top + bar.h {
-        return None;
-    }
-    let base = (bar.w.min(bar.h * 1.6) / 2.0).min(28.0);
-    let ab = (half(foot) - 0.5).max(0.0);
-    let at = base + 10.0 * s;
-    let waist = (base * 0.55 * s.powf(0.6)).min(ab * 0.95).min(at * 0.95);
-    let ym = (yb + foot) / 2.0;
-    let side = |k: f32| {
-        format!(
-            "M {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2}",
-            cx + k * at, yb - 1.5, cx + k * waist, yb - 1.0, cx + k * waist, ym, cx + k * waist, foot, cx + k * ab, foot
-        )
-    };
-    let fill = format!(
-        "M {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} L {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} Z",
-        cx - at, yb - 1.5, cx - waist, yb - 1.0, cx - waist, ym, cx - waist, foot, cx - ab, foot + 1.0,
-        cx + ab, foot + 1.0, cx + waist, foot, cx + waist, ym, cx + waist, yb - 1.0, cx + at, yb - 1.5
-    );
-    Some((fill, format!("{} {}", side(-1.0), side(1.0))))
 }
 
 /// One frame of a value of the music's bars on its way to `to`, in
@@ -653,26 +570,13 @@ mod tests {
     }
 
     #[test]
-    fn the_search_bar_drops_out_tears_off_and_rests_under_the_island() {
-        let start = search_bar(0.0, true);
-        assert!(start.h == 0.0 && start.top < 0.0);
-        let frames: Vec<Bar> = (0..=62).map(|i| search_bar(i as f32 * 16.0, true)).collect();
-        // The neck shows while the drop hangs at the island, then tears.
-        let necked: Vec<bool> = frames.iter().map(|b| neck(360.0, 31.0, b).is_some()).collect();
-        let first = necked.iter().position(|n| *n).expect("a neck");
-        let torn = first + necked[first..].iter().position(|n| !n).expect("it tears");
-        assert!(necked[torn..].iter().all(|n| !n), "it stays torn");
-        // A little past its width, then at rest.
-        assert!(frames.iter().any(|b| b.w > BAR_W + 4.0));
-        assert_eq!(search_bar(BAR_OPEN_MS, true), Bar::UP);
-    }
-
-    #[test]
-    fn closing_flows_back_into_the_island() {
-        let frames: Vec<Bar> = (0..=25).map(|i| search_bar(i as f32 * 16.0, false)).collect();
-        assert!(frames.windows(2).all(|w| w[1].w <= w[0].w + 0.01), "it only narrows");
-        assert!(frames.iter().any(|b| neck(360.0, 31.0, b).is_some()), "the neck forms again");
-        assert_eq!(search_bar(BAR_CLOSE_MS, false), Bar::GONE);
+    fn the_search_bar_fades_in_from_a_little_smaller_and_out_again() {
+        assert_eq!(search_bar(0.0, true), (0.96, 0.0));
+        assert_eq!(search_bar(BAR_OPEN_MS, true), (1.0, 1.0));
+        assert_eq!(search_bar(0.0, false), (1.0, 1.0));
+        assert_eq!(search_bar(BAR_CLOSE_MS, false), (0.98, 0.0));
+        let up: Vec<f32> = (0..=13).map(|i| search_bar(i as f32 * 16.0, true).1).collect();
+        assert!(up.windows(2).all(|w| w[1] >= w[0]));
     }
 
     #[test]
