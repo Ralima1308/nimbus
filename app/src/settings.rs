@@ -36,6 +36,9 @@ pub struct Settings {
     pub show_capture: bool,
     pub show_power: bool,
     pub show_downloads: bool,
+    /// The published calendar's link (calendar.rs), empty without one. It
+    /// lets anyone who has it read the calendar: kept here and nowhere else.
+    pub calendar: String,
 }
 
 impl Default for Settings {
@@ -50,6 +53,7 @@ impl Default for Settings {
             show_capture: true,
             show_power: true,
             show_downloads: true,
+            calendar: String::new(),
         }
     }
 }
@@ -60,6 +64,12 @@ fn path() -> PathBuf {
 
 /// The settings in a settings.json's text. Anything missing or unreadable
 /// keeps its default.
+/// Whether settings.json is there. The first start writes it, so the
+/// introduction comes once, also when the log has started afresh since.
+pub fn exists() -> bool {
+    path().exists()
+}
+
 pub fn parse(text: &str) -> Settings {
     let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let defaults = Settings::default();
@@ -80,6 +90,7 @@ pub fn parse(text: &str) -> Settings {
         show_capture: value.get("showCapture").and_then(Value::as_bool).unwrap_or(defaults.show_capture),
         show_power: value.get("showPower").and_then(Value::as_bool).unwrap_or(defaults.show_power),
         show_downloads: value.get("showDownloads").and_then(Value::as_bool).unwrap_or(defaults.show_downloads),
+        calendar: value.get("calendar").and_then(Value::as_str).unwrap_or_default().to_string(),
     }
 }
 
@@ -96,6 +107,7 @@ pub fn to_json(settings: &Settings) -> String {
         "showCapture": settings.show_capture,
         "showPower": settings.show_power,
         "showDownloads": settings.show_downloads,
+        "calendar": settings.calendar,
     });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }

@@ -312,11 +312,13 @@ impl Orb {
     }
 }
 
-/// What holds the island open with the keyboard.
+/// What holds the island open: the note and the settings with the keyboard,
+/// the introduction without it (issue #16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hold {
     Note,
     Settings,
+    Intro,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,7 +443,6 @@ pub struct Model {
     held: Option<(Notice, Instant)>,
     /// The search bar is up under the island (Alt+Space): the island stays
     /// folded on screen, the pointer does not open it.
-    searching: bool,
     capture: Capture,
     /// The power line and until when it stands.
     power: Option<(Power, Instant)>,
@@ -450,6 +451,9 @@ pub struct Model {
     missed: Missed,
     /// Back: what was missed, and until when it stands.
     back: Option<(String, Instant)>,
+    /// An appointment about to begin or just begun (calendar.rs, `soon`):
+    /// "Daily · in 10 min".
+    appointment: Option<String>,
     /// How often the orb has glanced at a notification without a card.
     glances: u32,
     /// A full-screen app is in front (main.rs's game mode).
@@ -476,6 +480,8 @@ pub enum Folded {
     Power(Power),
     /// Back after being away: what was missed (`Missed::line`).
     Back(String),
+    /// An appointment about to begin: "Daily · in 10 min".
+    Appointment(String),
     Session(Orb, String),
     Song(String),
     Clock,
@@ -515,12 +521,12 @@ impl Model {
             notice_apps: HashSet::new(),
             notice: None,
             held: None,
-            searching: false,
             capture: Capture::default(),
             power: None,
             away: false,
             missed: Missed::default(),
             back: None,
+            appointment: None,
             glances: 0,
             full_screen: false,
         }
@@ -559,6 +565,23 @@ impl Model {
 
     pub fn settings_open(&self) -> bool {
         self.holding == Some(Hold::Settings)
+    }
+
+    pub fn intro_open(&self) -> bool {
+        self.holding == Some(Hold::Intro)
+    }
+
+    /// The first start, or "Zeigen" in the settings: the island opens on the
+    /// introduction alone, in place of the note or the settings.
+    pub fn open_intro(&mut self) {
+        self.hold(Hold::Intro);
+    }
+
+    /// The introduction ends ("Fertig", "Überspringen", a click beside it).
+    pub fn close_intro(&mut self, now: Instant) {
+        if self.intro_open() {
+            self.let_go(now);
+        }
     }
 
     /// The note button or Ctrl+Alt+K: the island opens on the note, in place
@@ -810,6 +833,21 @@ impl Model {
         }
     }
 
+    /// An appointment comes up or goes (calendar.rs, `soon`): its coming
+    /// brings a hidden island back and keeps it on screen, as music does,
+    /// until the appointment has begun a few minutes ago.
+    pub fn set_appointment(&mut self, line: Option<String>, now: Instant) {
+        let was = self.appointment.is_some();
+        self.appointment = line;
+        let is = self.appointment.is_some();
+        if is && !was && !self.full_screen {
+            self.reveal(now);
+        }
+        if was && !is {
+            self.start_minute(now);
+        }
+    }
+
     /// A full-screen app came to the front or went (main.rs's game mode):
     /// music then neither keeps nor brings the island over it, and its
     /// minute starts (the review of 2026-11-19: it stood over games).
@@ -824,7 +862,7 @@ impl Model {
     /// something else holds it (the pointer, the search bar, a card folded
     /// with "Später") or the minute already runs.
     fn start_minute(&mut self, now: Instant) {
-        if self.view == View::Compact && self.hide_at.is_none() && self.card.is_none() && !self.hovered && !self.searching {
+        if self.view == View::Compact && self.hide_at.is_none() && self.card.is_none() && !self.hovered {
             self.hide_at = Some(now + HIDE_AFTER);
         }
     }
@@ -857,6 +895,9 @@ impl Model {
             if *until > now {
                 return Folded::Back(line.clone());
             }
+        }
+        if let Some(line) = &self.appointment {
+            return Folded::Appointment(line.clone());
         }
         if let Some((orb, line)) = self.line() {
             return Folded::Session(orb, line);
@@ -974,7 +1015,9 @@ impl Model {
         if self.hide_at.is_some_and(|at| at <= now) {
             self.hide_at = None;
             // Music keeps it on screen; its minute starts once the song pauses.
-            if self.view == View::Compact && !(self.playing() && self.dnd == Dnd::Off && !self.full_screen) {
+            if self.view == View::Compact
+                && !((self.playing() || self.appointment.is_some()) && self.dnd == Dnd::Off && !self.full_screen)
+            {
                 self.view = View::Hidden;
             }
         }
@@ -985,33 +1028,10 @@ impl Model {
         }
     }
 
-    /// The search bar comes up under the island: a hidden island comes back
-    /// folded, and it stays on screen until the bar goes.
-    pub fn open_search(&mut self) {
-        self.searching = true;
-        self.hide_at = None;
-        if self.view == View::Hidden {
-            self.view = View::Compact;
-        }
-    }
-
-    /// The search bar has gone: the island hides a minute later, unless the
-    /// pointer is on it.
-    pub fn close_search(&mut self, now: Instant) {
-        self.searching = false;
-        if self.view == View::Compact && !self.hovered {
-            self.hide_at = Some(now + HIDE_AFTER);
-        }
-    }
-
     /// Over the island, hidden or folded, it opens all the way. A
-    /// notification's card stays while the pointer is on it. Not while the
-    /// search bar is up: the island would grow over it.
+    /// notification's card stays while the pointer is on it.
     pub fn mouse_entered(&mut self) {
         self.hovered = true;
-        if self.searching {
-            return;
-        }
         self.hide_at = None;
         // Also with nothing to show: the calm island, the buttons and the
         // date (the owner, 2026-12-04; folded from 2026-12-01).
@@ -1039,7 +1059,7 @@ impl Model {
     fn fold_if_empty(&mut self, now: Instant) {
         if self.view == View::Open && !self.has_content() && !self.hovered {
             self.view = View::Compact;
-            self.hide_at = (!self.hovered && !self.searching).then(|| now + HIDE_AFTER);
+            self.hide_at = (!self.hovered).then(|| now + HIDE_AFTER);
         }
     }
 
@@ -1069,8 +1089,7 @@ impl Model {
             return;
         }
         self.view = View::Compact;
-        // The search bar keeps it on screen.
-        self.hide_at = (!self.searching).then(|| now + HIDE_AFTER);
+        self.hide_at = Some(now + HIDE_AFTER);
     }
 
     /// Nimbus was started again (the Start menu while it runs): the island
@@ -1309,7 +1328,7 @@ impl Model {
             "Notification" => {
                 let message = text("message");
                 let lower = message.to_lowercase();
-                let waits = lower.contains("rate limit") || lower.contains("limite d") || message.ends_with('?');
+                let waits = lower.contains("rate limit") || message.ends_with('?');
                 (waits.then_some(Orb::Waiting), false)
             }
             "Stop" => (Some(Orb::Finished), true),
@@ -1447,7 +1466,7 @@ mod tests {
     #[test]
     fn a_rate_limit_or_a_question_means_waiting() {
         let now = Instant::now();
-        for message in ["Claude AI usage limit reached|rate limit", "Limite d'utilisation atteinte", "Proceed?"] {
+        for message in ["Claude AI usage limit reached|rate limit", "Proceed?"] {
             let mut m = Model::new();
             event(&mut m, "PreToolUse", "a", now);
             notification(&mut m, message, now);
@@ -1713,34 +1732,6 @@ mod tests {
         event(&mut m, "PostToolUse", "a", now + HIDE_AFTER);
         notification(&mut m, "Proceed?", now + HIDE_AFTER);
         assert_eq!(m.view(), View::Hidden);
-    }
-
-    #[test]
-    fn the_search_bar_brings_a_hidden_island_back_and_keeps_it() {
-        let now = Instant::now();
-        let mut m = Model::new();
-        m.mouse_left(now);
-        m.tick(now + HIDE_AFTER);
-        m.open_search();
-        assert_eq!(m.view(), View::Compact);
-        m.tick(now + HIDE_AFTER * 3);
-        assert_eq!(m.view(), View::Compact);
-        let later = now + HIDE_AFTER * 3;
-        m.close_search(later);
-        m.tick(later + HIDE_AFTER);
-        assert_eq!(m.view(), View::Hidden);
-    }
-
-    #[test]
-    fn the_pointer_does_not_open_the_island_while_the_search_bar_is_up() {
-        let now = Instant::now();
-        let mut m = Model::new();
-        m.open_search();
-        m.mouse_entered();
-        assert_eq!(m.view(), View::Compact);
-        m.close_search(now);
-        m.tick(now + HIDE_AFTER);
-        assert_eq!(m.view(), View::Compact, "the pointer is still on it");
     }
 
     #[test]
@@ -2311,6 +2302,27 @@ mod tests {
     }
 
     #[test]
+    fn an_appointment_brings_the_island_back_keeps_it_and_names_itself() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.mouse_entered();
+        m.mouse_left(now);
+        m.tick(now + HIDE_AFTER);
+        assert_eq!(m.view(), View::Hidden);
+        let t = now + HIDE_AFTER;
+        m.set_song(song(true), t);
+        m.set_appointment(Some("Daily · in 10 min".into()), t);
+        assert_eq!(m.view(), View::Compact);
+        assert_eq!(m.folded(t), Folded::Appointment("Daily · in 10 min".into()), "before the song");
+        m.tick(t + HIDE_AFTER * 3);
+        assert_eq!(m.view(), View::Compact, "kept while it comes up");
+        m.set_song(None, t + HIDE_AFTER * 3);
+        m.set_appointment(None, t + HIDE_AFTER * 3);
+        m.tick(t + HIDE_AFTER * 4);
+        assert_eq!(m.view(), View::Hidden, "its minute ran once it went");
+    }
+
+    #[test]
     fn under_do_not_disturb_music_neither_keeps_nor_brings_back_the_island() {
         let now = Instant::now();
         let mut m = Model::new();
@@ -2781,6 +2793,36 @@ mod tests {
         m.close_settings(now);
         assert!(!m.settings_open());
         assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_introduction_holds_the_island_open_and_a_notification_back() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.open_intro();
+        assert!(m.intro_open());
+        assert_eq!(m.view(), View::Open);
+        m.mouse_entered();
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Open, "the pointer leaving does not end it");
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        m.close_settings(now);
+        assert!(m.intro_open(), "closing the settings leaves the introduction");
+        m.close_intro(now);
+        assert!(!m.intro_open());
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_introduction_ends_folded_away_from_the_pointer() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_settings();
+        m.open_intro();
+        assert!(m.intro_open() && !m.settings_open(), "it takes the settings' place");
+        m.close_intro(now);
+        assert_eq!(m.view(), View::Compact);
     }
 
     #[test]

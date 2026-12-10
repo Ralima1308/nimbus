@@ -57,6 +57,8 @@ mod pipe;
 mod power;
 mod search;
 mod settings;
+mod calendar;
+mod shelf;
 mod state;
 mod tray;
 mod update;
@@ -85,6 +87,9 @@ thread_local! {
     /// Wakes the model at its next deadline: one single-shot timer, so an
     /// island with nothing pending asks for no wake-ups at all.
     static WAKE: Timer = Timer::default();
+    /// The introduction's cards in their order, and which one stands.
+    static INTRO_CARDS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static INTRO_AT: Cell<usize> = const { Cell::new(0) };
     /// The clock counts 24 hours, as the settings say.
     static CLOCK24: Cell<bool> = const { Cell::new(true) };
     /// The settings as loaded and changed since.
@@ -161,6 +166,23 @@ thread_local! {
     /// The island holds Esc (hotkeys.rs): it steps back alone, and the poll
     /// leaves Esc to it.
     static ESC_HELD: Cell<bool> = const { Cell::new(false) };
+    /// The shelf's parked files (shelf.rs) and their icons, as they came.
+    static SHELF: RefCell<shelf::Shelf> = RefCell::new(shelf::Shelf::default());
+    static SHELF_ICONS: RefCell<HashMap<std::path::PathBuf, Image>> = RefCell::new(HashMap::new());
+    /// When a file was last dragged out of the shelf: its own drag passing
+    /// over the island is no file coming in.
+    static DRAGGED_OUT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Windows said files are over the island, since the pointer came in
+    /// with the button down (`expect_files`).
+    static FILES_CAME: Cell<bool> = const { Cell::new(false) };
+    /// The calendar's appointments around now (calendar.rs), as last fetched.
+    static APPOINTMENTS: RefCell<Vec<calendar::Appointment>> = const { RefCell::new(Vec::new()) };
+    /// Which fetch is the latest (one for a link since removed is dropped),
+    /// whether it is under way, and what went wrong with the last.
+    static CAL_ASKED: Cell<u32> = const { Cell::new(0) };
+    static CAL_LOADING: Cell<bool> = const { Cell::new(false) };
+    static CAL_ERROR: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static CAL_TIMER: Timer = Timer::default();
     /// The island, for centring it again when the screens change.
     static ISLAND: RefCell<Option<slint::Weak<Island>>> = const { RefCell::new(None) };
     /// Centres the island a moment after the screens changed, once winit
@@ -436,6 +458,172 @@ fn one_line(text: &str) -> String {
 }
 
 /// A finished download, from downloads.rs' thread, with its file's icon.
+/// The shelf's files to the island, with the icons fetched so far.
+fn show_shelf(ui: &Island) {
+    let items: Vec<ShelfItem> = SHELF.with_borrow(|s| {
+        SHELF_ICONS.with_borrow(|icons| {
+            s.items()
+                .iter()
+                .map(|p| ShelfItem { name: shelf::name(p).into(), icon: icons.get(p).cloned().unwrap_or_default() })
+                .collect()
+        })
+    });
+    ui.set_shelf(ModelRc::new(VecModel::from(items)));
+}
+
+/// A file dropped on the island goes on the shelf; its icon follows from a
+/// thread of its own, as a download's does.
+fn park(ui: &Island, path: std::path::PathBuf) {
+    if !SHELF.with_borrow_mut(|s| s.park(path.clone())) {
+        return;
+    }
+    show_shelf(ui);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        apps::com();
+        const PX: u32 = 64;
+        let Some(pixels) = apps::icon(&path.display().to_string(), PX as i32) else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, PX, PX);
+            SHELF_ICONS.with_borrow_mut(|i| i.insert(path, Image::from_rgba8_premultiplied(buffer)));
+            show_shelf(&ui);
+        });
+    });
+}
+
+/// The pointer came over the island with the button down: something is
+/// dragged, most likely files. The island opens as the shelf at once, not
+/// first with the session it then fades out (the owner, 2026-12-09: Windows
+/// tells of the files only once the island has opened, and moved in and out
+/// the two showed through each other). Should Windows tell of no files (a
+/// window dragged over it), the island turns back.
+fn expect_files(ui: &Island) {
+    FILES_CAME.set(false);
+    ui.set_shelf_hover(true);
+    let weak = ui.as_weak();
+    Timer::single_shot(Duration::from_millis(800), move || {
+        if let Some(ui) = weak.upgrade() {
+            if !FILES_CAME.get() {
+                ui.set_shelf_hover(false);
+            }
+        }
+    });
+}
+
+/// A parked file moved or deleted since leaves the shelf as the island opens.
+/// Looked for on a thread of its own: a file on a share out of reach keeps
+/// Windows waiting for seconds.
+fn forget_gone(ui: &Island) {
+    let parked: Vec<std::path::PathBuf> = SHELF.with_borrow(|s| s.items().to_vec());
+    if parked.is_empty() {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let gone: Vec<std::path::PathBuf> = parked.into_iter().filter(|p| !p.exists()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            for path in &gone {
+                unpark(&ui, path);
+            }
+        });
+    });
+}
+
+/// Takes `path` off the shelf.
+fn unpark(ui: &Island, path: &std::path::Path) {
+    if SHELF.with_borrow_mut(|s| s.take(path)) {
+        SHELF_ICONS.with_borrow_mut(|i| i.remove(path));
+        show_shelf(ui);
+    }
+}
+
+fn shelf_path(index: i32) -> Option<std::path::PathBuf> {
+    SHELF.with_borrow(|s| s.items().get(usize::try_from(index).ok()?).cloned())
+}
+
+/// Files coming over the island and dropped on it (winit's drop target), and
+/// the shelf's buttons.
+fn wire_shelf(ui: &Island) {
+    use slint::winit_030::winit::event::WindowEvent;
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        // Its own file passing over the island as it is dragged out.
+        let own = DRAGGED_OUT.get().is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        if let Some(ui) = weak.upgrade() {
+            match event {
+                WindowEvent::HoveredFile(_) if !own => {
+                    FILES_CAME.set(true);
+                    ui.set_shelf_hover(true);
+                }
+                WindowEvent::HoveredFileCancelled => ui.set_shelf_hover(false),
+                WindowEvent::DroppedFile(path) => {
+                    ui.set_shelf_hover(false);
+                    if !own {
+                        park(&ui, path.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        slint::winit_030::EventResult::Propagate
+    });
+    ui.on_shelf_open(|index| {
+        if let Some(path) = shelf_path(index) {
+            apps::open(&path.display().to_string());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_shelf_remove(move |index| {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), shelf_path(index)) {
+            unpark(&ui, &path);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_shelf_drag(move |index| {
+        let Some(path) = shelf_path(index) else { return };
+        let weak = weak.clone();
+        // Out of Slint's pointer event first: the shell's drag loop runs
+        // until the button goes up.
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                drag_out(&ui, &path);
+            }
+        });
+    });
+}
+
+/// Drags a parked file out. Nimbus stands still meanwhile (the shell's loop
+/// runs on this thread, the pointer poll does not), so the island lets the
+/// pointer through for the time of it: else it would take the drop meant
+/// for what lies under it. Dropped somewhere, the file leaves the shelf (the
+/// owner, 2026-12-08); moved or copied as Explorer would (shelf::drag_out).
+fn drag_out(ui: &Island, path: &std::path::Path) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.window().with_winit_window(|w| {
+        let _ = w.set_cursor_hittest(false);
+    });
+    DRAGGED_OUT.set(Some(Instant::now()));
+    let dropped = shelf::drag_out(HWND.get(), path);
+    DRAGGED_OUT.set(Some(Instant::now()));
+    ui.set_shelf_hover(false);
+    // As it was: the poll turns it off once it finds the pointer gone.
+    ui.window().with_winit_window(|w| {
+        let _ = w.set_cursor_hittest(true);
+    });
+    // The shell held the mouse: Slint never saw the button go up.
+    let away = slint::LogicalPosition::new(-1.0, -1.0);
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: away, button: PointerEventButton::Left });
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    match dropped {
+        Ok(true) => unpark(ui, path),
+        Ok(false) => {}
+        Err(err) => log::line(format!("shelf: {} could not be dragged out: {err}", path.display())),
+    }
+}
+
 fn on_download(ui: &Island, path: std::path::PathBuf, size: u64, icon: Option<(Vec<u8>, u32)>) {
     if !CONFIG.with_borrow(|c| c.show_downloads) {
         return;
@@ -519,6 +707,7 @@ fn sync_note(ui: &Island) {
         ui.global::<Prefs>().invoke_cancel_record();
     }
     ui.set_settings(settings);
+    ui.set_intro(MODEL.with_borrow(|m| m.intro_open()));
     let open = note || settings;
     if open != NOTE_KEYS.get() {
         NOTE_KEYS.set(open);
@@ -584,18 +773,22 @@ fn take_keyboard(island: windows_sys::Win32::Foundation::HWND, what: &str) {
     }
 }
 
-/// A click on the cover: Spotify comes to the front with the keyboard, its
-/// window restored if minimised. Closed to the tray, it has no window to
-/// show; the "spotify:" link brings it up then, as from the Start menu.
-fn show_spotify() {
+/// A click on the cover: the player comes to the front with the keyboard,
+/// its window restored if minimised. Closed to the tray, it has no window to
+/// show; Spotify's "spotify:" link or the app's Start menu entry brings it
+/// up then.
+fn show_player() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, IsIconic, SW_RESTORE, ShowWindow,
     };
-    let window = music::spotify_window();
+    let window = music::player_window();
     if window.is_null() {
+        let player = music::player();
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        if !apps::open("spotify:") {
-            log::line("music: could not open Spotify");
+        if music::is_spotify_app(&player) {
+            apps::open("spotify:");
+        } else if player.contains('!') {
+            apps::open(&format!("shell:AppsFolder\\{player}"));
         }
         return;
     }
@@ -604,7 +797,7 @@ fn show_spotify() {
             ShowWindow(window, SW_RESTORE);
         }
     }
-    take_keyboard(window, "spotify");
+    take_keyboard(window, "player");
 }
 
 /// The island's extended style: a tool window, so never in the taskbar or
@@ -689,6 +882,14 @@ fn toggle_note(ui: &Island) {
 
 /// The settings in the island (`Prefs`), wired once at the start.
 fn wire_prefs(island: &Island) {
+    island.global::<Prefs>().on_intro_show({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                show_intro(&ui);
+            }
+        }
+    });
             let window = island.global::<Prefs>();
             window.set_clock24(CLOCK24.get());
             CONFIG.with_borrow(|c| {
@@ -815,6 +1016,45 @@ fn wire_prefs(island: &Island) {
                     c.show_power = on;
                     settings::save(c);
                 });
+            });
+            let weak = island.as_weak();
+            window.on_calendar_paste(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                match apps::paste().as_deref().and_then(calendar::web_link) {
+                    Some(link) => {
+                        CONFIG.with_borrow_mut(|c| {
+                            c.calendar = link;
+                            settings::save(c);
+                        });
+                        CAL_ERROR.set(None);
+                        fetch_calendar(&ui);
+                    }
+                    None => {
+                        // Said for a few seconds, then the row is as before.
+                        const NONE: &str = "Kein Link in der Zwischenablage";
+                        CAL_ERROR.set(Some(NONE));
+                        show_calendar(&ui);
+                        let weak = ui.as_weak();
+                        Timer::single_shot(Duration::from_secs(4), move || {
+                            if CAL_ERROR.get() == Some(NONE) {
+                                CAL_ERROR.set(None);
+                                if let Some(ui) = weak.upgrade() {
+                                    show_calendar(&ui);
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+            let weak = island.as_weak();
+            window.on_calendar_remove(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                CONFIG.with_borrow_mut(|c| {
+                    c.calendar.clear();
+                    settings::save(c);
+                });
+                CAL_ERROR.set(None);
+                fetch_calendar(&ui);
             });
             window.on_show_downloads_toggled(|on| {
                 CONFIG.with_borrow_mut(|c| {
@@ -978,6 +1218,62 @@ fn show_settings(ui: &Island, toggle: bool) {
     });
 }
 
+/// The introduction (issue #16): on the first start, and from "Zeigen" in
+/// the settings. The agents' card only when one of them is on this machine.
+fn show_intro(ui: &Island) {
+    let mut cards = vec![0, 1, 2, 3, 4];
+    if agents::ALL.iter().any(|a| a.found()) {
+        cards.push(5);
+    }
+    cards.push(6);
+    INTRO_CARDS.set(cards);
+    INTRO_AT.set(0);
+    let keys = CONFIG.with_borrow(|c| c.search_key.label());
+    ui.set_intro_key_text(keys.clone().into());
+    let keys: Vec<slint::SharedString> = keys.split(" + ").map(Into::into).collect();
+    ui.set_intro_keys(ModelRc::new(VecModel::from(keys)));
+    if MODEL.with_borrow(|m| m.settings_open()) {
+        PREVIEW.set(None);
+        ui.global::<Prefs>().set_preview_open(false);
+    }
+    DND_CARD.set(Some(false));
+    log::line("introduction shown");
+    show_intro_card(ui);
+    act(ui, |m, _| {
+        m.open_intro();
+        vec![]
+    });
+}
+
+fn show_intro_card(ui: &Island) {
+    let at = INTRO_AT.get();
+    INTRO_CARDS.with_borrow(|cards| {
+        ui.set_intro_count(cards.len() as i32);
+        ui.set_intro_card(cards.get(at).copied().unwrap_or(0));
+    });
+    ui.set_intro_at(at as i32);
+    ui.set_intro_time(clock::now(CLOCK24.get()).0.into());
+}
+
+/// "Weiter", and "Fertig" on the last card.
+fn intro_next(ui: &Island) {
+    let at = INTRO_AT.get() + 1;
+    if at >= INTRO_CARDS.with_borrow(Vec::len) {
+        end_intro(ui);
+    } else {
+        INTRO_AT.set(at);
+        show_intro_card(ui);
+    }
+}
+
+/// Finished, skipped or clicked away: it does not come back by itself.
+fn end_intro(ui: &Island) {
+    act(ui, |m, now| {
+        m.close_intro(now);
+        vec![]
+    });
+}
+
 fn close_settings(ui: &Island) {
     PREVIEW.set(None);
     ui.global::<Prefs>().set_preview_open(false);
@@ -987,12 +1283,113 @@ fn close_settings(ui: &Island) {
     });
 }
 
+/// The calendar fetched anew from its link (calendar.rs) on a thread of its
+/// own; the last appointments stay while it fails.
+fn fetch_calendar(ui: &Island) {
+    let link = CONFIG.with_borrow(|c| c.calendar.clone());
+    let asked = CAL_ASKED.get().wrapping_add(1);
+    CAL_ASKED.set(asked);
+    if link.is_empty() {
+        CAL_LOADING.set(false);
+        APPOINTMENTS.with_borrow_mut(Vec::clear);
+        show_calendar(ui);
+        return;
+    }
+    CAL_LOADING.set(true);
+    show_calendar(ui);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let host = calendar::host(&link);
+        let now = calendar::now();
+        let got = calendar::fetch(&link).map(|text| {
+            let mut zones = calendar::WindowsZones::default();
+            let (list, shape) =
+                calendar::appointments(&text, now - 86_400, now + 2 * 86_400, &mut |zone, wall| zones.utc(zone, wall));
+            log::line(format!(
+                "calendar from {host}: {} events, {} series ({} left out), zones {:?}, unknown zones {:?}, {} appointments around now",
+                shape.events,
+                shape.series,
+                shape.skipped,
+                shape.zones,
+                zones.unknown,
+                list.len()
+            ));
+            list
+        });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if CAL_ASKED.get() != asked {
+                return;
+            }
+            CAL_LOADING.set(false);
+            match got {
+                Ok(list) => {
+                    APPOINTMENTS.set(list);
+                    CAL_ERROR.set(None);
+                }
+                Err(err) => {
+                    log::line(format!("calendar from {host}: {err}"));
+                    CAL_ERROR.set(Some(if err == calendar::NOT_A_CALENDAR { "Kein Kalender unter dem Link" } else { "Nicht erreichbar" }));
+                }
+            }
+            show_calendar(&ui);
+        });
+    });
+}
+
+/// The appointments where they show: the folded island's line ten minutes
+/// before one, the open island's next two today, and the settings' row.
+fn show_calendar(ui: &Island) {
+    let now = calendar::now();
+    let today = calendar::local(now).day;
+    let (line, agenda, left) = APPOINTMENTS.with_borrow(|list| {
+        let line = calendar::soon(list, now).map(|(a, minutes)| match minutes {
+            // The folded island is narrow: the title gives way to the minutes.
+            0 => format!("{} · jetzt", calendar::short_title(&a.title, 12)),
+            m => format!("{} · in {m} min", calendar::short_title(&a.title, 12)),
+        });
+        let today: Vec<&calendar::Appointment> =
+            calendar::ahead(list, now).filter(|a| calendar::local(a.start).day == today).collect();
+        let agenda: Vec<AgendaItem> = today
+            .iter()
+            .take(2)
+            .map(|a| {
+                let at = calendar::local(a.start);
+                AgendaItem {
+                    time: format!("{:02}:{:02}", at.second / 3600, at.second / 60 % 60).into(),
+                    title: calendar::short_title(&a.title, 60).into(),
+                }
+            })
+            .collect();
+        (line, agenda, today.len())
+    });
+    act(ui, |m, now| {
+        m.set_appointment(line, now);
+        vec![]
+    });
+    ui.set_agenda(ModelRc::new(VecModel::from(agenda)));
+    let prefs = ui.global::<Prefs>();
+    let host = CONFIG.with_borrow(|c| if c.calendar.is_empty() { String::new() } else { calendar::host(&c.calendar) });
+    let error = CAL_ERROR.get();
+    prefs.set_calendar_failed(error.is_some());
+    prefs.set_calendar_host(host.as_str().into());
+    let note = match (error, host.is_empty(), CAL_LOADING.get(), left) {
+        (Some(error), ..) => error.to_string(),
+        (None, true, ..) => String::new(),
+        (None, false, true, _) => "Wird geladen ...".into(),
+        (None, false, false, 0) => "Heute keine Termine mehr".into(),
+        (None, false, false, 1) => "Heute noch 1 Termin".into(),
+        (None, false, false, n) => format!("Heute noch {n} Termine"),
+    };
+    prefs.set_calendar_note(note.into());
+}
+
 /// Shows the time, and the date for the open idle island, and wakes again
 /// just after the next minute begins.
 fn tick_clock(ui: &Island) {
     let (time, next) = clock::now(CLOCK24.get());
     TIME.set(time);
     ui.set_today(clock::today().into());
+    show_calendar(ui);
     show_middle(ui, motion_effects());
     let weak = ui.as_weak();
     CLOCK.with(|t| {
@@ -1016,6 +1413,7 @@ fn show_middle(ui: &Island, effects: bool) {
         // What was missed, white as a calm session's line.
         state::Folded::Back(line) => middle::Content::Session(state::Orb::Idle, line),
         state::Folded::Session(orb, line) => middle::Content::Session(orb, line),
+        state::Folded::Appointment(line) => middle::Content::Appointment(line),
         state::Folded::Song(song) => middle::Content::Song(song),
         state::Folded::Clock => middle::Content::Clock(TIME.with_borrow(|t| t.clone())),
     };
@@ -1175,6 +1573,7 @@ fn middle_layer(layer: &middle::Layer, cells: &VecModel<ClockCell>) -> MiddleLay
         middle::Content::Session(orb, line) => (MiddleKind::Session, line.clone(), *orb),
         middle::Content::Song(song) => (MiddleKind::Song, song.clone(), state::Orb::Idle),
         middle::Content::Dnd(left) => (MiddleKind::Dnd, left.clone(), state::Orb::Idle),
+        middle::Content::Appointment(line) => (MiddleKind::Appointment, line.clone(), state::Orb::Idle),
         middle::Content::Power(power) => {
             let (text, orb) = power_line(*power);
             (MiddleKind::Power, text, orb)
@@ -1821,11 +2220,7 @@ fn wire_card(ui: &Island) {
             let action = MODEL.with_borrow_mut(|m| m.end_action(open, Instant::now()));
             apply(&ui);
             match action {
-                Some(state::NoticeAction::Open(file)) => {
-                    if !apps::open(&file) {
-                        log::line(format!("downloads: could not open {file}"));
-                    }
-                }
+                Some(state::NoticeAction::Open(file)) => apps::open(&file),
                 Some(state::NoticeAction::Update(_)) => install_update(&ui),
                 None => {}
             }
@@ -1872,6 +2267,9 @@ fn package_identity() -> Option<String> {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    // Before anything logs: a Nimbus that never ran here has neither its log
+    // nor its settings. Updates and uninstalling keep both.
+    let first_start = !log::exists() && !settings::exists();
     // One Nimbus per session: started again, the running one shows itself.
     let Some(first) = instance::claim() else {
         log::line("started again: the running Nimbus shows itself, this one quits");
@@ -1898,6 +2296,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // The relay the agents' hooks run, beside its folder's other files.
     agents::ensure_relay();
     let loaded = settings::load();
+    if first_start {
+        // Written now, the introduction comes once, also should the log
+        // start afresh later.
+        settings::save(&loaded);
+    }
     CLOCK24.set(loaded.clock24);
     CONFIG.set(loaded);
     sync_notice_filter();
@@ -1906,6 +2309,46 @@ fn main() -> Result<(), slint::PlatformError> {
         island.set_mid_gone_cells(ModelRc::from(gone.clone()));
     });
     tick_clock(&island);
+    // The calendar a little after the start, then every quarter of an hour.
+    let weak = island.as_weak();
+    Timer::single_shot(Duration::from_secs(5), move || {
+        if let Some(ui) = weak.upgrade() {
+            fetch_calendar(&ui);
+        }
+    });
+    let weak = island.as_weak();
+    CAL_TIMER.with(|t| {
+        t.start(TimerMode::Repeated, Duration::from_secs(15 * 60), move || {
+            if let Some(ui) = weak.upgrade() {
+                fetch_calendar(&ui);
+            }
+        })
+    });
+    if first_start {
+        // A moment after the start, once Windows has settled.
+        let weak = island.as_weak();
+        Timer::single_shot(Duration::from_secs(2), move || {
+            if let Some(ui) = weak.upgrade() {
+                show_intro(&ui);
+            }
+        });
+    }
+    island.on_intro_next({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                intro_next(&ui);
+            }
+        }
+    });
+    island.on_intro_skip({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                end_intro(&ui);
+            }
+        }
+    });
     let weak_tray = island.as_weak();
     tray::start(move |action| {
         let _ = weak_tray.upgrade_in_event_loop(move |ui| match action {
@@ -2032,7 +2475,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     island.on_next(|| music::control(music::Action::Next));
-    island.on_show_player(show_spotify);
+    island.on_show_player(show_player);
     // A jump in the track: the bar stands there at once, Spotify follows.
     island.on_seek({
         let weak = island.as_weak();
@@ -2091,6 +2534,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Err(err) = styled {
         log::line(format!("island: its style could not wait for the window: {err}"));
     }
+
+
+    wire_shelf(&island);
 
     // The pointer is read 60 times a second: a click-through window hears
     // nothing of it. Over the island the window takes the mouse and opens.
@@ -2213,13 +2659,23 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
             }
+            // The introduction ends on a click beside the island.
+            if !inside && (pressed(VK_LBUTTON) || pressed(VK_RBUTTON)) && MODEL.with_borrow(|m| m.intro_open()) {
+                end_intro(&ui);
+            }
             if inside == over.get() {
                 return;
             }
             over.set(inside);
+            if inside && pressed(VK_LBUTTON) {
+                expect_files(&ui);
+            }
             if !pinned_open {
                 MODEL.with_borrow_mut(|m| if inside { m.mouse_entered() } else { m.mouse_left(Instant::now()) });
                 apply(&ui);
+            }
+            if inside {
+                forget_gone(&ui);
             }
             ui.window().with_winit_window(|w| {
                 let _ = w.set_cursor_hittest(inside);

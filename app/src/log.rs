@@ -9,6 +9,15 @@ use std::path::PathBuf;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
+fn dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Nimbus")
+}
+
+/// Nimbus has run here before: it logs from its first moment on.
+pub fn exists() -> bool {
+    dir().join("nimbus.log").exists()
+}
+
 pub fn line(message: impl AsRef<str>) {
     // Tests leave the user's log alone.
     if cfg!(test) {
@@ -20,7 +29,7 @@ pub fn line(message: impl AsRef<str>) {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     );
-    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Nimbus");
+    let dir = dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }

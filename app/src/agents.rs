@@ -28,7 +28,8 @@ pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];
 
 /// Every event the island reacts to, with the timeout written to Claude
 /// Code's settings.json. PermissionRequest waits for a human: the relay's 110 s
-/// and a margin.
+/// and a margin. Subagents' starts and stops are not among them: the island
+/// does nothing with them (issue #15).
 const CLAUDE_EVENTS: &[(&str, u64)] = &[
     ("SessionStart", 10),
     ("SessionEnd", 10),
@@ -40,8 +41,6 @@ const CLAUDE_EVENTS: &[(&str, u64)] = &[
     ("Notification", 10),
     ("Stop", 10),
     ("StopFailure", 10),
-    ("SubagentStart", 10),
-    ("SubagentStop", 10),
 ];
 
 /// Codex: Claude-style groups without a matcher, timeouts in seconds, the event
@@ -54,8 +53,6 @@ const CODEX_EVENTS: &[(&str, u64)] = &[
     ("PermissionRequest", 120),
     ("PostToolUse", 10),
     ("Stop", 10),
-    ("SubagentStart", 10),
-    ("SubagentStop", 10),
     ("Interrupt", 3),
     ("SessionEnd", 3),
 ];
@@ -261,15 +258,32 @@ fn without_ours_in_groups(groups: &[Value], agent: Option<&str>) -> Vec<Value> {
 }
 
 /// `root` with one Nimbus group per event; earlier Nimbus entries are
-/// replaced, nobody else's are touched.
+/// replaced, also under events Nimbus no longer uses; nobody else's are
+/// touched.
 fn groups_install(root: &Value, agent: Option<&str>, events: impl IntoIterator<Item = (String, Value)>) -> Result<Value, String> {
     let mut root = root.as_object().cloned().unwrap_or_default();
     let mut hooks = object_at(&root, "hooks")?;
+    // Ours out of every event, in place, so the keys keep their order; an
+    // event only Nimbus had goes unless it is written again below.
+    let mut emptied = Vec::new();
+    for (event, value) in hooks.iter_mut() {
+        if let Some(list) = value.as_array() {
+            let kept = without_ours_in_groups(list, agent);
+            if kept.len() != list.len() {
+                if kept.is_empty() {
+                    emptied.push(event.clone());
+                }
+                *value = Value::Array(kept);
+            }
+        }
+    }
     for (event, group) in events {
-        let mut list = without_ours_in_groups(&list_at(&hooks, &event)?, agent);
+        let mut list = list_at(&hooks, &event)?;
         list.push(group);
+        emptied.retain(|e| *e != event);
         hooks.insert(event, Value::Array(list));
     }
+    hooks.retain(|event, _| !emptied.contains(event));
     root.insert("hooks".into(), Value::Object(hooks));
     Ok(Value::Object(root))
 }
@@ -430,6 +444,21 @@ mod tests {
         let once = claude_install(&json!({}), Path::new(RELAY)).unwrap();
         let twice = claude_install(&once, Path::new(RELAY)).unwrap();
         assert_eq!(twice["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn installing_again_takes_ours_out_of_events_no_longer_used() {
+        let old = json!({ "hooks": {
+            "SubagentStop": [{ "hooks": [{ "command": "\"C:/x/nimbus-hook.exe\" SubagentStop" }] }],
+            "SubagentStart": [
+                { "hooks": [{ "command": "\"C:/x/nimbus-hook.exe\" SubagentStart" }] },
+                { "hooks": [{ "command": "my-own-thing" }] }
+            ]
+        } });
+        let new = claude_install(&old, Path::new(RELAY)).unwrap();
+        assert!(new["hooks"].get("SubagentStop").is_none());
+        assert_eq!(new["hooks"]["SubagentStart"], json!([{ "hooks": [{ "command": "my-own-thing" }] }]));
+        assert!(new["hooks"]["Stop"].to_string().contains("nimbus-hook.exe"));
     }
 
     #[test]

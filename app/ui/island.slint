@@ -314,7 +314,7 @@ component Gear inherits Rectangle {
 }
 
 // What stands in the middle of the folded island (middle.rs).
-export enum MiddleKind { clock, session, song, dnd, power }
+export enum MiddleKind { clock, session, song, dnd, power, appointment }
 
 // A cell of the clock: a digit in a window of its own, where it turns over
 // from top to bottom (`turn`: -1 above its window, 0 in place, the old digit
@@ -336,6 +336,18 @@ export struct MiddleLayer {
     level: float,
     dx: length,
     opacity: float,
+}
+
+// A calendar page: its frame, the two rings on top and the line under them.
+component CalendarGlyph inherits Path {
+    in property <color> ink;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.ink;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M6 4.5H18A2.5 2.5 0 0 1 20.5 7V18A2.5 2.5 0 0 1 18 20.5H6A2.5 2.5 0 0 1 3.5 18V7A2.5 2.5 0 0 1 6 4.5Z M3.5 9.5H20.5 M8 2.5V6 M16 2.5V6";
 }
 
 // The folded island's middle: the moon and the minutes left, the session's
@@ -364,6 +376,12 @@ component MiddleLine inherits Rectangle {
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
+        if root.layer.kind == MiddleKind.appointment : CalendarGlyph {
+            y: (root.height - 14px) / 2;
+            width: 14px;
+            height: 14px;
+            ink: #f5f6f8;
+        }
         if root.layer.kind == MiddleKind.dnd : Moon {
             y: (root.height - 16px) / 2;
             width: 16px;
@@ -477,6 +495,110 @@ component HeaderButton inherits Pressable {
         : root.down ? #353840 : touch.has-hover ? #2a2d33 : #1d1f23;
     touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+// A file parked on the shelf.
+// An appointment in the open island's calm card: "09:30", "Daily".
+export struct AgendaItem {
+    time: string,
+    title: string,
+}
+
+export struct ShelfItem {
+    name: string,
+    icon: image,
+}
+
+// One parked file in the shelf's row: its icon, and its name while there is
+// room. A click opens it; pulled further than a few pixels it is dragged out
+// (main.rs hands it to the shell), so a drag never also opens it. Under the
+// pointer a cross takes it off the shelf.
+component ShelfChip inherits Pressable {
+    in property <ShelfItem> item;
+    callback open;
+    callback drag;
+    callback remove;
+    property <bool> dragged;
+    // Under the pointer, for the name over an icon alone (the shelf's row).
+    callback hover(bool);
+    out property <bool> hovered: touch.has-hover;
+    changed hovered => { root.hover(root.hovered); }
+    height: 40px;
+    border-radius: 8px;
+    down: touch.pressed && !root.dragged;
+    press-scale: 0.94;
+    background: touch.pressed && !root.dragged ? #2a2d33 : touch.has-hover ? #1f2125 : transparent;
+    animate background { duration: 120ms; }
+    // Comes in with a fade, as nothing just appears (the owner, 2026-12-01).
+    property <float> shown: 0;
+    animate shown { duration: Motion.still ? 0ms : 200ms; easing: ease-out; }
+    init => { self.shown = 1; }
+    opacity: self.shown;
+    property <bool> named: self.width >= 72px;
+    Image {
+        x: root.named ? 8px : (parent.width - 24px) / 2;
+        y: (parent.height - 24px) / 2;
+        width: 24px;
+        height: 24px;
+        source: root.item.icon;
+        image-fit: contain;
+    }
+    if root.named : Text {
+        x: 38px;
+        width: parent.width - 38px - (touch.has-hover ? 28px : 8px);
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.item.name;
+        overflow: elide;
+        color: #c9ccd2;
+        font-size: 12px;
+    }
+    touch := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.dragged = false;
+            }
+        }
+        moved => {
+            if self.pressed && !root.dragged
+                && (abs(self.mouse-x - self.pressed-x) > 4px || abs(self.mouse-y - self.pressed-y) > 4px) {
+                root.dragged = true;
+                root.drag();
+            }
+        }
+        clicked => {
+            if !root.dragged {
+                root.open();
+            }
+        }
+    }
+    // The cross, over the chip's own area so it takes its clicks.
+    Rectangle {
+        x: parent.width - 6px - 18px;
+        y: (parent.height - 18px) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        opacity: touch.has-hover || cross.has-hover ? 1 : 0;
+        animate opacity { duration: 120ms; }
+        background: cross.pressed ? #4a4e57 : cross.has-hover ? #3a3d44 : #2a2d33;
+        Path {
+            x: (parent.width - 7px) / 2;
+            y: (parent.height - 7px) / 2;
+            width: 7px;
+            height: 7px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            stroke: #c9ccd2;
+            stroke-width: 1.4px;
+            stroke-line-cap: round;
+            commands: "M1 1l8 8M9 1 1 9";
+        }
+        cross := TouchArea {
+            enabled: parent.opacity > 0;
+            clicked => { root.remove(); }
+        }
     }
 }
 
@@ -833,6 +955,13 @@ export global Prefs {
     callback show-capture-toggled(bool);
     callback show-power-toggled(bool);
     callback show-downloads-toggled(bool);
+    // The calendar (calendar.rs): the link's host, empty without one, and a
+    // line on how it stands ("3 Termine heute", or what went wrong).
+    in property <string> calendar-host;
+    in property <string> calendar-note;
+    in property <bool> calendar-failed;
+    callback calendar-paste();
+    callback calendar-remove();
 
     // Updates (update.rs): this version, and where a check stands: 0 not
     // asked, 1 asking, 2 up to date, 3 `update-version` is out, 4 installing,
@@ -886,6 +1015,10 @@ export global Prefs {
     in property <[NoticeApp]> notice-apps;
     callback notices-toggled(bool);
     callback notice-app-toggled(int, bool);
+
+    // "Zeigen" beside "Einführung" on the Updates page: the settings close
+    // and the introduction starts (issue #16).
+    callback intro-show();
 }
 
 // A section's heading over its box.
@@ -1286,6 +1419,45 @@ component PrefsPanel inherits Rectangle {
                     toggled(on) => { Prefs.show-downloads-toggled(on); }
                 }
             }
+            Rectangle { height: 6px; }
+            SectionTitle { text: "KALENDER"; }
+            Section {
+                // The published calendar's link, taken from the clipboard:
+                // it lets anyone read the calendar, so it is never shown,
+                // only its host.
+                SettingRow {
+                    label: "Outlook-Kalender";
+                    last: true;
+                    // As wide for both words, so it never jumps.
+                    cal-button := Pill {
+                        width: 120px;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        size: 12px;
+                        text: Prefs.calendar-host == "" ? "Link einfügen" : "Entfernen";
+                        ink: #c9ccd2;
+                        clicked => {
+                            if Prefs.calendar-host == "" {
+                                Prefs.calendar-paste();
+                            } else {
+                                Prefs.calendar-remove();
+                            }
+                        }
+                    }
+                    Text {
+                        x: 150px;
+                        width: cal-button.x - self.x - 10px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        text: Prefs.calendar-note;
+                        color: Prefs.calendar-failed ? #ff8a84 : #8e939c;
+                        font-size: 12px;
+                        overflow: elide;
+                        animate color { duration: 200ms; }
+                    }
+                }
+            }
         }
 
         p2 := PrefsPage {
@@ -1452,7 +1624,6 @@ component PrefsPanel inherits Rectangle {
             Section {
                 SettingRow {
                     label: "Nimbus " + Prefs.app-version;
-                    last: true;
                     // One button that says where the check stands (the
                     // owner, 2026-12-02: no word beside it, the button's
                     // own text changes). As wide in every state, so it
@@ -1481,6 +1652,22 @@ component PrefsPanel inherits Rectangle {
                                 Prefs.update-check();
                             }
                         }
+                    }
+                }
+            }
+            Section {
+                SettingRow {
+                    label: "Einführung";
+                    last: true;
+                    Pill {
+                        width: 190px;
+                        x: parent.width - self.width - 12px;
+                        y: (parent.height - self.height) / 2;
+                        size: 12px;
+                        text: "Zeigen";
+                        fill: #26292f;
+                        ink: #c9ccd2;
+                        clicked => { Prefs.intro-show(); }
                     }
                 }
             }
@@ -1652,6 +1839,569 @@ component PrefsPanel inherits Rectangle {
     }
 }
 
+// A key of the search shortcut on the introduction's card: "Alt", "Leertaste".
+component KeyCap inherits Rectangle {
+    in property <string> text;
+    height: 30px;
+    width: max(44px, label.preferred-width + (root.text == "Leertaste" ? 64px : 24px));
+    border-radius: 7px;
+    background: #26292f;
+    border-width: 1px;
+    border-color: #3a3d44;
+    label := Text {
+        text: root.text;
+        color: #f5f6f8;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+// One card of the introduction: its small scene of the island over one
+// sentence. Each card stays in place and fades as the steps change, so one
+// crosses over into the next (the owner: nothing pops in or vanishes).
+component IntroCard inherits Rectangle {
+    in property <bool> current;
+    in property <string> sentence;
+    in property <bool> still;
+    property <float> shown: root.current ? 1 : 0;
+    animate shown { duration: root.still ? 0ms : 220ms; easing: ease-in-out; }
+    opacity: self.shown;
+    visible: self.shown > 0;
+    // The scene, 124 px, rising 6 px into place as it comes.
+    scene := Rectangle {
+        y: (1 - root.shown) * (root.still ? 0px : 6px);
+        width: root.width;
+        height: 124px;
+        @children
+    }
+    Text {
+        x: 40px;
+        y: 128px;
+        width: root.width - 80px;
+        height: 44px;
+        text: root.sentence;
+        color: #f5f6f8;
+        font-size: 16px;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+    }
+}
+
+// The introduction on the first start (issue #16, board "Nimbus ·
+// Einführung"): the island open on one card after another, each a sentence
+// over a small scene drawn with the island's own parts, with sample content
+// only. Nothing of it reaches the real island: the music, the sessions and
+// the shelf stay as they are.
+component IntroPanel inherits Rectangle {
+    // Which card stands (0 the island, 1 music, 2 notifications, 3 search,
+    // 4 note and shelf, 5 agents, 6 settings), the how-many-th it is, and of how many.
+    in property <int> card;
+    in property <int> at;
+    in property <int> count;
+    // The search shortcut's keys, as the settings name them.
+    in property <[string]> keys;
+    in property <string> key-text;
+    // The time now, for the folded island on the first card.
+    in property <string> time;
+    in property <bool> still;
+    callback next();
+    callback skip();
+    out property <length> wanted-h: 44px + 172px + 16px + 28px + 14px;
+
+    Text {
+        x: 18px + 26px + 10px;
+        y: 9px;
+        height: 26px;
+        vertical-alignment: center;
+        text: "Einführung";
+        color: #f5f6f8;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    Text {
+        x: root.width - 18px - self.width;
+        y: 9px;
+        height: 26px;
+        vertical-alignment: center;
+        text: (root.at + 1) + " von " + root.count;
+        color: #9398a1;
+        font-size: 12px;
+    }
+
+    // The island folded, the pointer coming to it.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 0;
+        still: root.still;
+        sentence: "Das ist Nimbus. Maus auf die Insel, und sie geht auf.";
+        Rectangle {
+            x: (parent.width - 288px) / 2;
+            y: 30px;
+            width: 288px;
+            height: 36px;
+            background: black;
+            border-width: 1px;
+            border-color: #ffffff2e;
+            border-bottom-left-radius: 16px;
+            border-bottom-right-radius: 16px;
+            Orb {
+                x: 17px;
+                y: 3px;
+                width: 30px;
+                height: 30px;
+                state: OrbState.idle;
+                still: true;
+            }
+            Text {
+                x: 54px;
+                width: parent.width - 54px - 17px;
+                height: parent.height;
+                text: root.time;
+                color: #f5f6f8;
+                font-size: 15px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        // An arrow pointer, as Windows draws it.
+        Path {
+            x: parent.width / 2 + 40px;
+            y: 74px;
+            width: 22px;
+            height: 22px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: #f5f6f8;
+            stroke: black;
+            stroke-width: 1.2px;
+            stroke-line-join: round;
+            commands: "M5 3 L19 11 L13 12.5 L9.5 19 Z";
+        }
+    }
+
+    // A sample song with its controls.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 1;
+        still: root.still;
+        sentence: "Läuft Musik, zeigt die Insel Titel und Steuerung.";
+        Rectangle {
+            x: (parent.width - 420px) / 2;
+            y: 30px;
+            width: 420px;
+            height: 64px;
+            border-radius: 14px;
+            background: #26292f;
+            Rectangle {
+                x: 10px;
+                y: 10px;
+                width: 44px;
+                height: 44px;
+                border-radius: 2px;
+                background: #3b4a63;
+                Path {
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: #c9ccd2;
+                    commands: "M8 18 V5 L20 3 V16 M8 18 A2.6 2.6 0 1 1 7.99 18 Z M20 16 A2.6 2.6 0 1 1 19.99 16 Z";
+                    stroke: #c9ccd2;
+                    stroke-width: 1.8px;
+                }
+            }
+            Text {
+                x: 66px;
+                y: 13px;
+                text: "Beispiel-Song";
+                color: #f5f6f8;
+                font-size: 14px;
+            }
+            Text {
+                x: 66px;
+                y: 33px;
+                text: "Nimbus";
+                color: #9398a1;
+                font-size: 12px;
+            }
+            // Three bars to the beat, while the card is up.
+            for i in 3 : Rectangle {
+                x: 228px + i * 6px;
+                width: 3px;
+                property <float> beat: root.still ? 0.6 : (1 + sin(animation-tick() / 1ms * 0.4deg + i * 70deg)) / 2;
+                height: 5px + 13px * self.beat;
+                y: 41px - self.height;
+                border-radius: 1.5px;
+                background: #f5f6f8;
+            }
+            HorizontalLayout {
+                x: parent.width - 10px - self.width;
+                y: (parent.height - 30px) / 2;
+                width: 3 * 30px + 2 * 4px;
+                height: 30px;
+                spacing: 4px;
+                MediaButton { kind: 0; }
+                MediaButton { kind: 2; }
+                MediaButton { kind: 3; }
+            }
+        }
+    }
+
+    // A sample notification.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 2;
+        still: root.still;
+        sentence: "Mitteilungen deiner Apps erscheinen kurz in der Insel. Einschalten in den Einstellungen.";
+        Rectangle {
+            x: (parent.width - 420px) / 2;
+            y: 33px;
+            width: 420px;
+            height: 58px;
+            border-radius: 14px;
+            background: #26292f;
+            Rectangle {
+                x: 12px;
+                y: 12px;
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: #3b9eff;
+                Path {
+                    width: 18px;
+                    height: 18px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: transparent;
+                    stroke: white;
+                    stroke-width: 2px;
+                    stroke-line-join: round;
+                    commands: "M4 6 H20 V16 H8 L4 20 Z";
+                }
+            }
+            Text {
+                x: 58px;
+                y: 11px;
+                text: "Beispiel-App · jetzt";
+                color: #9398a1;
+                font-size: 12px;
+            }
+            Text {
+                x: 58px;
+                y: 28px;
+                text: "Neue Nachricht";
+                color: #f5f6f8;
+                font-size: 14px;
+            }
+        }
+    }
+
+    // The search shortcut over the bar it brings up.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 3;
+        still: root.still;
+        sentence: root.key-text + " öffnet die Suche, mitten auf dem Bildschirm.";
+        HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2;
+            width: self.preferred-width;
+            y: 14px;
+            height: 30px;
+            spacing: 8px;
+            for key[i] in root.keys : HorizontalLayout {
+                spacing: 8px;
+                if i > 0 : Text {
+                    text: "+";
+                    color: #9398a1;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                KeyCap { text: key; }
+            }
+        }
+        Rectangle {
+            x: (parent.width - 360px) / 2;
+            y: 62px;
+            width: 360px;
+            height: 40px;
+            border-radius: 20px;
+            background: #1d1f23;
+            border-width: 1px;
+            border-color: #33363c;
+            Path {
+                x: 14px;
+                y: 12px;
+                width: 16px;
+                height: 16px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                fill: transparent;
+                stroke: #9398a1;
+                stroke-width: 2.4px;
+                stroke-line-cap: round;
+                commands: "M17 10.5 A6.5 6.5 0 1 1 4 10.5 A6.5 6.5 0 1 1 17 10.5 Z M15.5 15.5 L21 21";
+            }
+            Text {
+                x: 40px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: "Apps, Einstellungen, Dateien, Rechnen";
+                color: #9398a1;
+                font-size: 13px;
+            }
+        }
+    }
+
+    // The note's button and a parked file.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 4;
+        still: root.still;
+        sentence: "Oben rechts die Notiz. Dateien hier ablegen und später wieder herausziehen.";
+        Rectangle {
+            x: parent.width / 2 - 130px;
+            y: 26px;
+            width: 80px;
+            height: 70px;
+            Rectangle {
+                x: (parent.width - 36px) / 2;
+                y: 0;
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: #f5f6f8;
+                Path {
+                    width: 18px;
+                    height: 18px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: transparent;
+                    stroke: black;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M6 3 H15 L19 7 V21 H6 Z M9 12 H16 M9 16 H14";
+                }
+            }
+            Text {
+                y: 46px;
+                width: parent.width;
+                text: "Notiz";
+                color: #9398a1;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+        }
+        Rectangle {
+            x: parent.width / 2 - 10px;
+            y: 24px;
+            width: 140px;
+            height: 72px;
+            Rectangle {
+                y: 0;
+                width: parent.width;
+                height: 40px;
+                border-radius: 8px;
+                background: #1f2125;
+                Path {
+                    x: 10px;
+                    y: 9px;
+                    width: 20px;
+                    height: 22px;
+                    viewbox-width: 20;
+                    viewbox-height: 24;
+                    fill: #c9ccd2;
+                    commands: "M3 2 H12 L17 7 V22 H3 Z";
+                }
+                Text {
+                    x: 38px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: "Bericht.pdf";
+                    color: #c9ccd2;
+                    font-size: 12px;
+                }
+            }
+            Text {
+                y: 48px;
+                width: parent.width;
+                text: "Ablage";
+                color: #9398a1;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // An agent waiting, and its approval.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 5;
+        still: root.still;
+        sentence: "Claude Code, Codex und Antigravity melden sich hier. Freigeben geht direkt in der Insel.";
+        HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2;
+            width: self.preferred-width;
+            y: 12px;
+            height: 24px;
+            spacing: 10px;
+            Orb {
+                width: 22px;
+                height: 22px;
+                y: 1px;
+                state: OrbState.waiting;
+                still: root.still;
+            }
+            Text {
+                text: "Claude Code";
+                color: #f5f6f8;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "wartet";
+                color: #fbc06a;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            x: (parent.width - 420px) / 2;
+            y: 48px;
+            width: 420px;
+            height: 48px;
+            border-radius: 14px;
+            background: #26292f;
+            Text {
+                x: 14px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: "Bash: cargo test ausführen?";
+                color: #c9ccd2;
+                font-size: 13px;
+            }
+            HorizontalLayout {
+                x: parent.width - 10px - self.preferred-width;
+                width: self.preferred-width;
+                y: 10px;
+                height: 28px;
+                spacing: 8px;
+                Pill {
+                    text: "Ablehnen";
+                    fill: #1d1f23;
+                    ink: #c9ccd2;
+                    size: 12px;
+                }
+                Pill {
+                    text: "Erlauben";
+                    fill: #3b9eff;
+                    ink: #0b0c0e;
+                    strong: true;
+                    size: 12px;
+                }
+            }
+        }
+    }
+
+    // Where the settings are.
+    IntroCard {
+        y: 44px;
+        width: root.width;
+        height: 172px;
+        current: root.card == 6;
+        still: root.still;
+        sentence: "Termine aus Outlook und alles Weitere: in den Einstellungen.";
+        HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2;
+            width: self.preferred-width;
+            y: 34px;
+            height: 50px;
+            spacing: 16px;
+            Rectangle {
+                width: 46px;
+                height: 46px;
+                y: 2px;
+                border-radius: 12px;
+                background: #26292f;
+                // The tray's icon: the island's black shape on its key line.
+                Rectangle {
+                    x: 9px;
+                    y: 15px;
+                    width: 28px;
+                    height: 12px;
+                    background: #f5f6f8;
+                    border-bottom-left-radius: 6px;
+                    border-bottom-right-radius: 6px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: "Infobereich › Nimbus › Einstellungen";
+                    color: #f5f6f8;
+                    font-size: 13px;
+                }
+                Text {
+                    text: "Outlook-Kalender, Kurzbefehle, Hooks";
+                    color: #9398a1;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+
+    // Skipping at the left, going on at the right, the steps between.
+    Pill {
+        x: 18px;
+        y: 44px + 172px + 16px;
+        width: self.preferred-width;
+        text: "Überspringen";
+        fill: #1d1f23;
+        ink: #c9ccd2;
+        clicked => { root.skip(); }
+    }
+    HorizontalLayout {
+        x: (root.width - self.preferred-width) / 2;
+        width: self.preferred-width;
+        y: 44px + 172px + 16px + 11px;
+        height: 6px;
+        spacing: 6px;
+        for i in root.count : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: i == root.at ? #f5f6f8 : #4a4e57;
+            animate background { duration: 200ms; }
+        }
+    }
+    Pill {
+        x: root.width - 18px - self.width;
+        y: 44px + 172px + 16px;
+        width: 110px;
+        text: root.at + 1 >= root.count ? "Fertig" : "Weiter";
+        fill: #3b9eff;
+        ink: #0b0c0e;
+        strong: true;
+        clicked => { root.next(); }
+    }
+}
+
 export component Island inherits Window {
     default-font-family: "Inter";
     no-frame: true;
@@ -1748,6 +2498,14 @@ export component Island inherits Window {
     in property <length> bar-2: 4px;
     in property <length> bar-3: 4px;
 
+    // The shelf (shelf.rs): the parked files, and whether files are being
+    // dragged over the island just now.
+    in property <[ShelfItem]> shelf;
+    in property <bool> shelf-hover;
+    callback shelf-open(int);
+    callback shelf-drag(int);
+    callback shelf-remove(int);
+
     // Spotify: a song is loaded (the bar).
     in property <bool> music;
     in property <string> song-title;
@@ -1768,7 +2526,7 @@ export component Island inherits Window {
     callback previous();
     callback play-pause();
     callback next();
-    // A click on the cover: Spotify to the front (main.rs, show_spotify).
+    // A click on the cover: the player to the front (main.rs, show_player).
     callback show-player();
     // Where the song is and how long it is, in seconds (0 long: unknown, no
     // bar); a jump asked for, in seconds.
@@ -1807,6 +2565,17 @@ export component Island inherits Window {
     // owner, 2026-12-04: at 440 the last one stood cut at the island's edge);
     // a longer page scrolls.
     property <length> settings-h: min(580px, prefs-panel.wanted-h);
+    // The introduction (issue #16): open alone in the island, as the settings
+    // are, on its card (`intro-card`), the `intro-at`-th of `intro-count`.
+    in property <bool> intro;
+    in property <int> intro-card;
+    in property <int> intro-at;
+    in property <int> intro-count;
+    in property <[string]> intro-keys;
+    in property <string> intro-key-text;
+    in property <string> intro-time;
+    callback intro-next();
+    callback intro-skip();
     // A newer Nimbus is out (update.rs): a dot on the gear.
     in property <bool> update-ready;
     callback note-edited();
@@ -1872,10 +2641,14 @@ export component Island inherits Window {
     in property <bool> calm;
     // Today, beside the orb in the calm card: "Donnerstag, 4. Dezember".
     in property <string> today;
+    // The next appointments under the date (calendar.rs), at most two: the
+    // calm card grows by their lines.
+    in property <[AgendaItem]> agenda;
+    property <bool> agenda-shown: root.agenda.length > 0;
     // With only a song (no session) the empty card goes too: the island is
     // the button row and Spotify's bar, 98 px (the owner, 2026-12-01).
-    property <bool> only-music: root.calm && root.music;
-    property <length> calm-cut: root.only-music ? 114px : root.calm ? 48px : 0;
+    property <bool> only-music: root.calm && root.music && !root.agenda-shown;
+    property <length> calm-cut: root.only-music ? 114px : root.calm ? (root.agenda-shown ? 48px - root.agenda.length * 20px : 48px) : 0;
     // A song beside something to show: the card place keeps about 70 % at
     // the left, Spotify stands in a panel at the right, as tall as the card
     // (the owner, 2026-12-01: horizontal instead of a bar underneath).
@@ -1884,7 +2657,7 @@ export component Island inherits Window {
     // cut while the island grew). So do a notification and an agent's
     // question or approval, to be read in full (the owner, 2026-12-07).
     property <bool> music-open: root.music && !root.note-open
-        && !root.dnd-shown && root.card == CardKind.none;
+        && !root.dnd-shown && root.card == CardKind.none && !root.dropping;
     property <bool> side-music: root.music-open && !root.only-music;
     // Spotify's bar and panel never just appear or go (the owner, 2026-12-01:
     // "immer mit Animationen arbeiten"): each fades and slides 12 px in its
@@ -1908,7 +2681,42 @@ export component Island inherits Window {
     }
     changed bar-music => { root.follow-music(); }
     changed side-music => { root.follow-music(); }
-    changed open => { root.follow-music(); }
+    changed open => { root.follow-music(); root.follow-shelf(); }
+    // The shelf's row, under the overview: while files are parked, and while
+    // files are dragged over the island, to drop them there. A card, the
+    // note, do not disturb's card and the settings take its place, as they
+    // take Spotify's. It comes and goes as Spotify's bar does.
+    property <bool> shelf-shown: (root.shelf.length > 0 || root.shelf-hover) && root.card == CardKind.none
+        && !root.note-open && !root.dnd-shown && !root.settings;
+    property <length> shelf-h: 56px + 8px;
+    property <float> shelf-in: 0;
+    animate shelf-in { duration: 240ms; easing: ease-in-out; }
+    // The row as the island's height counts it: followed only while the
+    // island is open, as Spotify's bar is. Files dragged over the island and
+    // away again fold it as they leave; the row going at the same moment
+    // pulled the folding island's content up halfway (the owner, 2026-12-09).
+    property <bool> shelf-row;
+    // Files dragged over the island: it shows the shelf alone, as large as
+    // a card, the session, the orb and Spotify aside, so there is one place
+    // to let go (the owner, 2026-12-09). Followed while open, as the row.
+    property <bool> dropping;
+    function follow-shelf() {
+        if root.open {
+            root.shelf-row = root.shelf-shown;
+            root.dropping = root.shelf-hover && root.shelf-shown;
+            root.shelf-in = root.shelf-shown ? 1 : 0;
+        }
+    }
+    changed shelf-shown => { root.follow-shelf(); }
+    changed shelf-hover => { root.follow-shelf(); }
+    property <float> drop-in: root.dropping ? 1 : 0;
+    animate drop-in { duration: 400ms; easing: linear; }
+    // One after the other, never both half there (the owner, 2026-12-09:
+    // the session, Spotify and the shelf showed through each other): what
+    // stood there fades out in the first half, the shelf in in the second,
+    // when Spotify's 240 ms are nearly done too.
+    property <float> drop-out: min(1, root.drop-in * 2);
+    property <float> drop-show: max(0, root.drop-in * 2 - 1);
     property <length> music-slide: root.reduce-motion ? 0 : 12px;
     property <length> side-w: 180px;
     // 12 px between the two, as from the island's sides (the owner,
@@ -1930,11 +2738,12 @@ export component Island inherits Window {
     in property <bool> reduce-motion;
     // The open island's height, also for the pointer poll in main.rs.
     // Spotify's bar takes 52 px under the card (board "Nimbus · Musik", A1).
-    out property <length> open-h: root.settings ? root.settings-h : root.content-h;
+    out property <length> open-h: root.settings ? root.settings-h : root.intro ? intro-panel.wanted-h : root.content-h;
     // The open island's height for what stands under the settings: Spotify's
     // panel stays as tall as the card beside it while the island grows to the
     // settings (the owner, 2026-12-04: it stretched, the session's box did not).
-    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut;
+    property <length> content-h: 160px + root.ask-extra + (root.music-open && !root.side-music ? 52px : 0) - root.calm-cut
+        + (root.shelf-row ? root.shelf-h : 0);
 
     // Opening and folding: the island's size and corners and the orb head
     // for these, and main.rs moves them there frame by frame (motion::Shape):
@@ -1951,9 +2760,9 @@ export component Island inherits Window {
     // buttons stand at the right: 18 px in, 9 px down, as large as they are
     // (the owner, 2026-12-01).
     property <bool> orb-up: root.only-music && root.card == CardKind.none && !root.dnd-shown && !root.note-open;
-    out property <length> orb-x-to: !root.open ? 17px : root.settings || root.orb-up ? 18px : root.calm ? 43px : 34px;
-    out property <length> orb-y-to: !root.open ? 3px : root.settings || root.orb-up ? 9px : root.calm ? 51px : 66px + root.ask-extra / 2;
-    out property <length> orb-w-to: !root.open ? 30px : root.settings || root.orb-up ? 26px : root.calm ? 40px : 58px;
+    out property <length> orb-x-to: !root.open ? 17px : root.settings || root.intro || root.orb-up ? 18px : root.calm ? 43px : 34px;
+    out property <length> orb-y-to: !root.open ? 3px : root.settings || root.intro || root.orb-up ? 9px : root.calm ? 51px : 66px + root.ask-extra / 2;
+    out property <length> orb-w-to: !root.open ? 30px : root.settings || root.intro || root.orb-up ? 26px : root.calm ? 40px : 58px;
     in-out property <length> island-w: 288px;
     in-out property <length> island-h: 36px;
     in-out property <length> island-r: 16px;
@@ -1969,7 +2778,7 @@ export component Island inherits Window {
     changed orb-w-to => { root.shape-moved(); }
     // Open, a card takes the orb's place: the note, do not disturb's card,
     // a notification's (its logo). main.rs keeps the orb still behind it.
-    out property <bool> orb-hidden: root.open && !root.settings && (root.note-open || root.card == CardKind.notice
+    out property <bool> orb-hidden: root.open && !root.settings && !root.intro && (root.note-open || root.dropping || root.card == CardKind.notice
         || (root.dnd-shown && root.card == CardKind.none));
     changed orb-hidden => { root.shape-moved(); }
     // The open content fades in and out with the island (200 ms). Opening, it waits 120 ms for the island to grow
@@ -1995,12 +2804,6 @@ export component Island inherits Window {
         height: root.height;
         background: root.picturing ? #00000001 : transparent;
     }
-
-    // The neck between the island and the search bar's drop (search.rs),
-    // and where the island's bottom edge stands for it.
-    in property <string> neck-fill;
-    in property <string> neck-sides;
-    out property <length> island-bottom: body.y + body.height;
 
     body := Rectangle {
         x: (root.width - root.island-w) / 2;
@@ -2230,7 +3033,7 @@ export component Island inherits Window {
             x: 12px + root.inner-w - root.side-w + (1 - root.side-in) * root.music-slide;
             y: 42px;
             width: root.side-w;
-            height: max(0, min(root.island-h, root.content-h) - 12px - 42px);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
             background: #141518;
@@ -2331,6 +3134,97 @@ export component Island inherits Window {
             }
         }
 
+        // The shelf's row, across the island under the card place and
+        // Spotify's panel, above Spotify's bar. Its files left to right, each
+        // as wide as there is room for, down to its icon alone.
+        shelf-box := Rectangle {
+            visible: root.shelf-in > 0 && root.drop-out < 1;
+            x: 12px;
+            y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
+            width: min(root.inner-w, root.island-w - 24px);
+            height: 56px;
+            border-radius: 10px;
+            clip: true;
+            background: #141518;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown) * root.shelf-in * (1 - root.drop-out);
+            property <length> chip-w: root.shelf.length == 0 ? 0 : min(160px, (self.width - 16px - 6px * (root.shelf.length - 1)) / root.shelf.length);
+            for item[i] in root.shelf : ShelfChip {
+                x: 8px + i * (parent.chip-w + 6px);
+                y: 8px;
+                width: parent.chip-w;
+                item: item;
+                open => { root.shelf-open(i); }
+                drag => { root.shelf-drag(i); }
+                remove => { root.shelf-remove(i); }
+                hover(on) => {
+                    if on {
+                        shelf-box.tip = i;
+                        shelf-box.tip-name = item.name;
+                    } else if shelf-box.tip == i {
+                        shelf-box.tip = -1;
+                    }
+                }
+            }
+            property <int> tip: -1;
+            property <string> tip-name;
+        }
+        // Files dragged over the island: the shelf takes the whole place, a
+        // crossfade with what stood there (the owner, 2026-12-09: growing
+        // over it, the two ran into each other). The files parked already
+        // on top, where to let go under them.
+        Rectangle {
+            visible: root.drop-show > 0;
+            x: 12px;
+            y: 42px;
+            width: min(root.inner-w, root.island-w - 24px);
+            height: max(0, min(root.island-h, root.content-h) - 42px - 12px);
+            border-radius: 10px;
+            clip: true;
+            background: #141518;
+            border-width: 1px;
+            border-color: #3b9eff;
+            property <float> kept: root.open ? 1 : 0;
+            animate kept { duration: root.fade; easing: ease-in-out; }
+            opacity: min(self.kept, root.content-shown) * root.drop-show;
+            // While files come over it: where to let go, under the files
+            // parked already.
+            Rectangle {
+                y: root.shelf.length == 0 ? 0 : 48px;
+                height: parent.height - self.y;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Path {
+                        y: (parent.height - 16px) / 2;
+                        width: 18px;
+                        height: 16px;
+                        viewbox-width: 18;
+                        viewbox-height: 16;
+                        stroke: #9aa0aa;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M1.5 9.5h4l1.5 2h4l1.5 -2h4M1.5 9.5l2.2 -7h10.6l2.2 7v4.5h-15z";
+                    }
+                    Text {
+                        vertical-alignment: center;
+                        text: "Hier ablegen";
+                        color: #9aa0aa;
+                        font-size: 13px;
+                    }
+                }
+            }
+            property <length> chip-w: root.shelf.length == 0 ? 0 : min(160px, (self.width - 16px - 6px * (root.shelf.length - 1)) / root.shelf.length);
+            for item[i] in root.shelf : ShelfChip {
+                x: 8px + i * (parent.chip-w + 6px);
+                y: 8px;
+                width: parent.chip-w;
+                item: item;
+            }
+        }
+
         // The card place as the card stands in it, for the picture of a card
         // going (main.rs): where it has moved to, and as tall as a question
         // card has grown (the note stays 106 px over a question waiting).
@@ -2352,7 +3246,7 @@ export component Island inherits Window {
             spacing: 8px;
             property <float> kept: root.open ? 1 : 0;
             animate kept { duration: root.fade; easing: ease-in-out; }
-            opacity: min(self.kept, root.content-shown);
+            opacity: min(self.kept, root.content-shown) * (1 - root.drop-out);
             Rectangle {
                 y: 4px;
                 width: 7px;
@@ -2528,9 +3422,10 @@ export component Island inherits Window {
             width: min(root.place-w, root.island-w - 24px);
             // Room for the bar as far as it has come in: a card going as the
             // island folds keeps its whole place, the bar not coming back.
-            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in);
+            height: max(0, min(root.island-h, root.content-h) - 12px - 42px - 52px * root.bar-in - root.shelf-h * root.shelf-in);
             border-radius: 10px;
             clip: true;
+            opacity: 1 - root.drop-out;
 
             // The card going (motion.rs): its picture fades out where it stood,
             // rising when a card of its kind takes its place. Under the cards, so
@@ -2724,14 +3619,47 @@ export component Island inherits Window {
                 // the date then).
                 if root.ov-who == "" : Text {
                     x: 100px;
+                    y: root.agenda-shown ? 13px : 0;
                     width: parent.width - 118px;
-                    height: parent.height;
+                    height: root.agenda-shown ? 22px : parent.height;
                     vertical-alignment: center;
                     text: root.today;
                     color: #f5f6f8;
                     font-size: 15px;
                     font-weight: 600;
                     overflow: elide;
+                    animate y { duration: root.fade; easing: ease-in-out; }
+                }
+                // The appointments still to come today, time and title.
+                for item[i] in root.ov-who == "" ? root.agenda : [] : Rectangle {
+                    x: 100px;
+                    y: 38px + i * 20px;
+                    width: parent.width - 118px;
+                    height: 20px;
+                    property <float> shown: 0;
+                    init => { self.shown = 1; }
+                    animate shown { duration: root.fade; easing: ease-in-out; }
+                    opacity: self.shown;
+                    Text {
+                        x: 0;
+                        width: 44px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: item.time;
+                        color: #8e939c;
+                        font-size: 13px;
+                        font-family: "Cascadia Mono";
+                    }
+                    Text {
+                        x: 50px;
+                        width: parent.width - 50px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: item.title;
+                        color: #c9ccd2;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
                 }
                 if root.ov-who != "" : Rectangle {
                     x: 100px;
@@ -3065,6 +3993,34 @@ export component Island inherits Window {
             }
         }
 
+        // An icon alone in the row: its name over it while the pointer is on
+        // it (the owner, 2026-12-10), above the row, so it covers none of
+        // the files. Fades as everything does.
+        Rectangle {
+            property <bool> shown: shelf-box.tip >= 0 && shelf-box.chip-w < 72px && shelf-box.opacity > 0.5;
+            property <float> fade: self.shown ? 1 : 0;
+            animate fade { duration: 120ms; }
+            visible: self.fade > 0;
+            opacity: self.fade;
+            height: 24px;
+            width: min(tip-text.preferred-width + 20px, shelf-box.width);
+            x: clamp(shelf-box.x + 8px + max(0, shelf-box.tip) * (shelf-box.chip-w + 6px) + shelf-box.chip-w / 2 - self.width / 2,
+                shelf-box.x, shelf-box.x + shelf-box.width - self.width);
+            y: shelf-box.y - self.height - 4px;
+            border-radius: 8px;
+            background: #2a2d33;
+            tip-text := Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: shelf-box.tip-name;
+                overflow: elide;
+                color: #f5f6f8;
+                font-size: 12px;
+            }
+        }
+
         // The settings over everything else: the island's black fades over
         // the rest as they come (after the island has grown most of the way)
         // and takes the pointer from it.
@@ -3095,6 +4051,39 @@ export component Island inherits Window {
             }
         }
 
+        // The introduction over everything else, as the settings.
+        Rectangle {
+            property <float> shown: root.intro && root.open ? 1 : 0;
+            animate shown {
+                duration: root.reduce-motion ? 0ms : 200ms;
+                delay: root.intro && !root.reduce-motion ? 120ms : 0ms;
+                easing: ease-in-out;
+            }
+            width: parent.width;
+            height: parent.height;
+            opacity: self.shown;
+            visible: self.shown > 0;
+            background: black;
+            border-bottom-left-radius: root.island-r;
+            border-bottom-right-radius: root.island-r;
+            TouchArea { }
+            intro-panel := IntroPanel {
+                x: 0;
+                y: 0;
+                width: root.open-w;
+                height: self.wanted-h;
+                card: root.intro-card;
+                at: root.intro-at;
+                count: root.intro-count;
+                keys: root.intro-keys;
+                key-text: root.intro-key-text;
+                time: root.intro-time;
+                still: root.reduce-motion;
+                next => { root.intro-next(); }
+                skip => { root.intro-skip(); }
+            }
+        }
+
         // Over the settings too: there it stands in their heading.
         Orb {
             x: root.orb-x;
@@ -3115,28 +4104,5 @@ export component Island inherits Window {
             opacity: (root.orb-hidden ? 0 : root.dnd ? 0.45 : 1) * self.awake;
             animate opacity { duration: 220ms; }
         }
-    }
-
-    // The neck lies over the island's key line, so the drop flows out of it.
-    if root.neck-fill != "" : Path {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
-        commands: root.neck-fill;
-        fill: black;
-    }
-    if root.neck-sides != "" : Path {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
-        commands: root.neck-sides;
-        stroke: #ffffff1c;
-        stroke-width: 1px;
     }
 }

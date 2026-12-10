@@ -1,8 +1,9 @@
 // The music at the folded island's right end and the orb's beat (the owner,
-// 2026-11-18/19; first built for the blob of PR #43): how loud Spotify plays now,
-// read from Windows' peak meter of Spotify's audio session on the default
-// playback device on a thread of its own, and the four bar heights drawn
-// from it.
+// 2026-11-18/19; first built for the blob of PR #43): how loud the current
+// player plays now (music.rs: Spotify, a browser, …), read from Windows' peak
+// meter of its audio sessions on the default playback device on a thread of
+// its own, and the four bar heights drawn from it. A player whose program
+// cannot be told from its id (Firefox) is heard by every app's sound.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,9 +16,9 @@ use windows::core::Interface;
 
 use crate::log;
 
-/// While nothing is heard, Spotify's sessions are looked up again this
-/// often: Spotify may have started since, or moved to another device (a
-/// headset plugged in), which leaves the old session silent.
+/// While nothing is heard, the player's sessions are looked up again this
+/// often: it may have started since, or moved to another device (a headset
+/// plugged in), which leaves the old session silent.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// The listener reads the level this often, as the bars are drawn.
 const READ_EVERY: Duration = Duration::from_millis(33);
@@ -75,28 +76,33 @@ pub struct Meter {
     meters: Vec<IAudioMeterInformation>,
     looked: Option<Instant>,
     logged: bool,
+    /// The player the meters belong to: another one is looked up at once.
+    player: String,
 }
 
 impl Meter {
     pub fn new() -> Meter {
         crate::apps::com();
-        Meter { meters: Vec::new(), looked: None, logged: false }
+        Meter { meters: Vec::new(), looked: None, logged: false, player: String::new() }
     }
 
     /// How loud Spotify plays now, 0 to 1: the highest peak of its sessions
     /// on the default playback device; 0 when there is none.
     pub fn level(&mut self) -> f32 {
+        let player = crate::music::player();
         let heard = self.peak();
-        if heard > 0.0 || self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+        let same = player == self.player;
+        if same && (heard > 0.0 || self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY)) {
             return heard;
         }
         self.looked = Some(Instant::now());
-        match spotify_meters() {
+        self.player = player;
+        match player_meters(&self.player) {
             Ok(meters) => self.meters = meters,
             Err(err) => {
                 self.meters.clear();
                 if !std::mem::replace(&mut self.logged, true) {
-                    log::line(format!("music: Spotify's level cannot be read: {err}"));
+                    log::line(format!("music: the player's level cannot be read: {err}"));
                 }
             }
         }
@@ -108,25 +114,30 @@ impl Meter {
     }
 }
 
-/// The peak meters of Spotify's audio sessions on the default playback device.
-fn spotify_meters() -> windows::core::Result<Vec<IAudioMeterInformation>> {
+/// The peak meters of the player's audio sessions on the default playback
+/// device; every app's but Nimbus' when none of them is the player's program.
+fn player_meters(player: &str) -> windows::core::Result<Vec<IAudioMeterInformation>> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let manager = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?;
         let sessions = manager.GetSessionEnumerator()?;
-        let mut meters = Vec::new();
+        let own = std::process::id();
+        let (mut mine, mut every) = (Vec::new(), Vec::new());
         for i in 0..sessions.GetCount()? {
             let Ok(session) = sessions.GetSession(i) else { continue };
             let Ok(pid) = session.cast::<IAudioSessionControl2>().and_then(|s| s.GetProcessId()) else { continue };
-            let spotify = crate::capture::exe_path(pid).is_some_and(|path| {
-                path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("spotify.exe"))
-            });
-            if let (true, Ok(meter)) = (spotify, session.cast::<IAudioMeterInformation>()) {
-                meters.push(meter);
+            let Ok(meter) = session.cast::<IAudioMeterInformation>() else { continue };
+            if pid == 0 || pid == own {
+                continue;
+            }
+            if crate::capture::exe_path(pid).is_some_and(|path| crate::music::is_player_exe(player, &path)) {
+                mine.push(meter);
+            } else {
+                every.push(meter);
             }
         }
-        Ok(meters)
+        Ok(if !mine.is_empty() || player.is_empty() { mine } else { every })
     }
 }
 

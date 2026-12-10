@@ -54,6 +54,8 @@ pub enum Content {
     Dnd(String),
     /// Plugged in or out, or the energy saver on, for a few seconds.
     Power(Power),
+    /// An appointment about to begin: "Daily · in 10 min".
+    Appointment(String),
 }
 
 /// How the middle changes.
@@ -87,7 +89,9 @@ pub fn change(from: &Content, to: &Content, back: bool) -> Option<Change> {
         (Content::Session(..), Content::Session(..)) => Change::Fade,
         (Content::Song(_), Content::Song(_)) => Change::Slide { back },
         (Content::Clock(_), Content::Song(_)) | (Content::Song(_), Content::Clock(_)) => Change::Swap,
-        (Content::Dnd(_), Content::Dnd(_)) | (Content::Power(_), Content::Power(_)) => Change::Cut,
+        (Content::Dnd(_), Content::Dnd(_))
+        | (Content::Power(_), Content::Power(_))
+        | (Content::Appointment(_), Content::Appointment(_)) => Change::Cut,
         _ => Change::Slide { back: false },
     })
 }

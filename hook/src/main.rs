@@ -42,19 +42,9 @@ const DECISION_BUDGET: Duration = Duration::from_secs(110);
 /// output). The island never shows them.
 const DROPPED_FIELDS: &[&str] = &["tool_response", "transcript_path"];
 /// Longest string forwarded for any single field; the island truncates to far
-/// less than this anyway.
+/// less than this anyway. A file edit's text is cut too: the island only reads
+/// which file was written.
 const MAX_FIELD_LEN: usize = 2_000;
-
-/// The live diff needs the whole text of a file edit, once it has happened:
-/// PostToolUse of these tools keeps its edit strings far longer than the rest.
-const DIFF_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write"];
-/// The `tool_input` keys holding the text being replaced or written.
-const DIFF_FIELDS: &[&str] = &["old_string", "new_string", "content"];
-/// Per edit string.
-const MAX_DIFF_FIELD_LEN: usize = 256 * 1024;
-/// For all edit strings of one event together, so the line stays well under the
-/// 1 MiB the app reads from the pipe even once JSON-escaped.
-const MAX_DIFF_TOTAL: usize = 512 * 1024;
 
 /// What the command line says: `--agent <name>` and the event name.
 struct Args {
@@ -174,9 +164,7 @@ fn prepare(raw: &[u8], args: &Args, env: &dyn Fn(&str) -> Option<String>, cwd: &
         .then(|| map.get("tool_input").cloned())
         .flatten();
 
-    // Every string is capped, except the edit text of a finished Edit /
-    // MultiEdit / Write, which the live diff needs whole (within its own limits).
-    truncate_payload(&mut payload, &name);
+    truncate_strings(&mut payload);
 
     let mut line = payload.to_string();
     line.push('\n');
@@ -191,60 +179,6 @@ fn agent_tag(arg: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
         return Some(arg.to_string());
     }
     (env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("claude-desktop")).then(|| "claude-desktop".to_string())
-}
-
-/// Caps the strings of a payload: every field to MAX_FIELD_LEN, except the edit
-/// strings of a finished Edit / MultiEdit / Write, which the live diff needs
-/// whole. If even those had to be cut, `nimbus_diff_truncated` tells the island
-/// not to show counts it cannot trust.
-fn truncate_payload(payload: &mut Value, event: &str) {
-    let keeps_diff = event == "PostToolUse"
-        && payload.get("tool_name").and_then(|v| v.as_str()).is_some_and(|tool| DIFF_TOOLS.contains(&tool));
-    let input = if keeps_diff { payload.as_object_mut().and_then(|map| map.remove("tool_input")) } else { None };
-
-    truncate_strings(payload);
-
-    if let Some(mut input) = input {
-        let mut budget = MAX_DIFF_TOTAL;
-        let mut cut_any = false;
-        cap_diff_strings(&mut input, &mut budget, &mut cut_any);
-        if let Some(map) = payload.as_object_mut() {
-            map.insert("tool_input".into(), input);
-            if cut_any {
-                map.insert("nimbus_diff_truncated".into(), Value::Bool(true));
-            }
-        }
-    }
-}
-
-/// `tool_input` of a diff tool: edit strings share MAX_DIFF_TOTAL, each capped at
-/// MAX_DIFF_FIELD_LEN; any other string gets the ordinary cap.
-fn cap_diff_strings(value: &mut Value, budget: &mut usize, cut_any: &mut bool) {
-    match value {
-        Value::Object(map) => {
-            for (key, v) in map.iter_mut() {
-                match v {
-                    Value::String(s) if DIFF_FIELDS.contains(&key.as_str()) => {
-                        let limit = MAX_DIFF_FIELD_LEN.min(*budget);
-                        if cut(s, limit) {
-                            *cut_any = true;
-                        }
-                        *budget = budget.saturating_sub(s.len());
-                    }
-                    _ => cap_diff_strings(v, budget, cut_any),
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                cap_diff_strings(item, budget, cut_any);
-            }
-        }
-        Value::String(s) => {
-            cut(s, MAX_FIELD_LEN);
-        }
-        _ => {}
-    }
 }
 
 /// Caps every string in the payload. A single Write can carry a whole file.
@@ -403,72 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn the_live_diff_rule_holds_through_the_normalised_relay() {
+    fn a_file_edits_text_is_capped_like_every_other_string() {
         let big = "z".repeat(10_000);
-        // Claude Code's finished Edit: kept whole.
-        let raw = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{{"old_string":"{big}","new_string":"a"}}}}"#);
-        let (v, _) = run(&raw, "", "");
-        assert_eq!(v["tool_input"]["old_string"].as_str().unwrap().len(), big.len());
-        // The same edit before it happens, or Antigravity's: the ordinary cap.
-        let raw = format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"old_string":"{big}"}}}}"#);
-        let (v, _) = run(&raw, "", "");
-        assert!(v["tool_input"]["old_string"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4);
-        let raw = format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"content":"{big}"}}}}"#);
-        let (v, ev) = run(&raw, "antigravity", "");
-        assert_eq!(ev.name, "PreToolUse");
-        assert!(v["tool_input"]["content"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4);
-    }
-
-    #[test]
-    fn a_finished_edit_keeps_its_text_whole_for_the_live_diff() {
-        let big = "line\n".repeat(4_000); // 20 KB, well past MAX_FIELD_LEN
-        let mut v = serde_json::json!({
-            "tool_name": "Edit",
-            "tool_input": { "file_path": "/p/a.ts", "old_string": big, "new_string": big },
-            "cwd": "x".repeat(4_000),
-        });
-        truncate_payload(&mut v, "PostToolUse");
-        assert_eq!(v["tool_input"]["old_string"].as_str().unwrap().len(), big.len());
-        assert_eq!(v["tool_input"]["new_string"].as_str().unwrap().len(), big.len());
-        // Everything else keeps the ordinary cap, and nothing says "cut".
-        assert!(v["cwd"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4);
-        assert!(v.get("nimbus_diff_truncated").is_none());
-
-        let mut multi = serde_json::json!({
-            "tool_name": "MultiEdit",
-            "tool_input": { "edits": [{ "old_string": big, "new_string": "x" }] },
-        });
-        truncate_payload(&mut multi, "PostToolUse");
-        assert_eq!(multi["tool_input"]["edits"][0]["old_string"].as_str().unwrap().len(), big.len());
-    }
-
-    #[test]
-    fn edits_are_still_capped_before_they_happen_and_for_other_tools() {
-        let big = "é".repeat(4_000);
-        for (event, tool) in [("PreToolUse", "Edit"), ("PermissionRequest", "Write"), ("PostToolUse", "Bash")] {
-            let mut v = serde_json::json!({ "tool_name": tool, "tool_input": { "content": big } });
-            truncate_payload(&mut v, event);
-            assert!(v["tool_input"]["content"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4, "{event} {tool}");
+        for event in ["PreToolUse", "PostToolUse"] {
+            let raw = format!(r#"{{"hook_event_name":"{event}","tool_name":"Edit","tool_input":{{"file_path":"C:/p/a.rs","old_string":"{big}"}}}}"#);
+            let (v, _) = run(&raw, "", "");
+            assert!(v["tool_input"]["old_string"].as_str().unwrap().len() <= MAX_FIELD_LEN + 4, "{event}");
+            assert_eq!(v["tool_input"]["file_path"], "C:/p/a.rs");
         }
-    }
-
-    #[test]
-    fn an_edit_beyond_the_budget_is_cut_and_flagged() {
-        let huge = "x".repeat(MAX_DIFF_FIELD_LEN + 10);
-        let mut v = serde_json::json!({
-            "tool_name": "Write",
-            "tool_input": { "file_path": "/p/big.txt", "content": huge },
-        });
-        truncate_payload(&mut v, "PostToolUse");
-        assert!(v["tool_input"]["content"].as_str().unwrap().len() <= MAX_DIFF_FIELD_LEN + 4);
-        assert_eq!(v["nimbus_diff_truncated"], Value::Bool(true));
-
-        // Together, the edit strings never pass the shared budget.
-        let half = "y".repeat(MAX_DIFF_FIELD_LEN - 1);
-        let edits: Vec<_> = (0..4).map(|_| serde_json::json!({ "old_string": half, "new_string": half })).collect();
-        let mut multi = serde_json::json!({ "tool_name": "MultiEdit", "tool_input": { "edits": edits } });
-        truncate_payload(&mut multi, "PostToolUse");
-        assert!(multi.to_string().len() < MAX_DIFF_TOTAL + 64 * 1024);
-        assert_eq!(multi["nimbus_diff_truncated"], Value::Bool(true));
     }
 }
