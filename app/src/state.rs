@@ -1309,7 +1309,7 @@ impl Model {
             "Notification" => {
                 let message = text("message");
                 let lower = message.to_lowercase();
-                let waits = lower.contains("rate limit") || lower.contains("limite d") || message.ends_with('?');
+                let waits = lower.contains("rate limit") || message.ends_with('?');
                 (waits.then_some(Orb::Waiting), false)
             }
             "Stop" => (Some(Orb::Finished), true),
@@ -1447,7 +1447,7 @@ mod tests {
     #[test]
     fn a_rate_limit_or_a_question_means_waiting() {
         let now = Instant::now();
-        for message in ["Claude AI usage limit reached|rate limit", "Limite d'utilisation atteinte", "Proceed?"] {
+        for message in ["Claude AI usage limit reached|rate limit", "Proceed?"] {
             let mut m = Model::new();
             event(&mut m, "PreToolUse", "a", now);
             notification(&mut m, message, now);
