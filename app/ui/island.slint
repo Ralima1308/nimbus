@@ -496,6 +496,10 @@ component ShelfChip inherits Pressable {
     callback drag;
     callback remove;
     property <bool> dragged;
+    // Under the pointer, for the name over an icon alone (the shelf's row).
+    callback hover(bool);
+    out property <bool> hovered: touch.has-hover;
+    changed hovered => { root.hover(root.hovered); }
     height: 40px;
     border-radius: 8px;
     down: touch.pressed && !root.dragged;
@@ -2472,7 +2476,7 @@ export component Island inherits Window {
         // The shelf's row, across the island under the card place and
         // Spotify's panel, above Spotify's bar. Its files left to right, each
         // as wide as there is room for, down to its icon alone.
-        Rectangle {
+        shelf-box := Rectangle {
             visible: root.shelf-in > 0 && root.drop-out < 1;
             x: 12px;
             y: min(root.island-h, root.content-h) - 12px - 52px * root.bar-in - 56px + (1 - root.shelf-in) * root.music-slide;
@@ -2493,7 +2497,17 @@ export component Island inherits Window {
                 open => { root.shelf-open(i); }
                 drag => { root.shelf-drag(i); }
                 remove => { root.shelf-remove(i); }
+                hover(on) => {
+                    if on {
+                        shelf-box.tip = i;
+                        shelf-box.tip-name = item.name;
+                    } else if shelf-box.tip == i {
+                        shelf-box.tip = -1;
+                    }
+                }
             }
+            property <int> tip: -1;
+            property <string> tip-name;
         }
         // Files dragged over the island: the shelf takes the whole place, a
         // crossfade with what stood there (the owner, 2026-12-09: growing
@@ -3282,6 +3296,34 @@ export component Island inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // An icon alone in the row: its name over it while the pointer is on
+        // it (the owner, 2026-12-10), above the row, so it covers none of
+        // the files. Fades as everything does.
+        Rectangle {
+            property <bool> shown: shelf-box.tip >= 0 && shelf-box.chip-w < 72px && shelf-box.opacity > 0.5;
+            property <float> fade: self.shown ? 1 : 0;
+            animate fade { duration: 120ms; }
+            visible: self.fade > 0;
+            opacity: self.fade;
+            height: 24px;
+            width: min(tip-text.preferred-width + 20px, shelf-box.width);
+            x: clamp(shelf-box.x + 8px + max(0, shelf-box.tip) * (shelf-box.chip-w + 6px) + shelf-box.chip-w / 2 - self.width / 2,
+                shelf-box.x, shelf-box.x + shelf-box.width - self.width);
+            y: shelf-box.y - self.height - 4px;
+            border-radius: 8px;
+            background: #2a2d33;
+            tip-text := Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: shelf-box.tip-name;
+                overflow: elide;
+                color: #f5f6f8;
+                font-size: 12px;
             }
         }
 
