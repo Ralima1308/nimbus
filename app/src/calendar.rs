@@ -419,8 +419,16 @@ fn month_days(y: i64, m: u32, rule: &Rule, dom: u32) -> Vec<i64> {
     days.into_iter().map(|d| first + d as i64 - 1).collect()
 }
 
-/// The series' starts from its first up to `last_day`, on its own clock.
-fn unroll(start: Wall, rule: &Rule, until: Option<i64>, last_day: i64, mut utc: impl FnMut(Wall) -> i64) -> Vec<Wall> {
+/// The series' starts from `first_day` up to `last_day`, on its own clock.
+/// Earlier ones are only counted (for COUNT), not turned into UTC: a daily
+/// series of years would cost a zone lookup per day at every fetch.
+fn unroll(
+    start: Wall,
+    rule: &Rule,
+    until: Option<i64>,
+    (first_day, last_day): (i64, i64),
+    mut utc: impl FnMut(Wall) -> i64,
+) -> Vec<Wall> {
     let (y0, m0, d0) = civil_from_days(start.day);
     let mut out = Vec::new();
     let mut counted = 0u32;
@@ -472,7 +480,14 @@ fn unroll(start: Wall, rule: &Rule, until: Option<i64>, last_day: i64, mut utc: 
                 continue;
             }
             let wall = Wall { day, second: start.second };
-            if until.is_some_and(|until| utc(wall) > until) {
+            // Before the days asked for, the end is told by the day alone:
+            // the exact moment only matters around it.
+            let past_end = match until {
+                Some(until) if day < first_day => day > until.div_euclid(86_400) + 1,
+                Some(until) => utc(wall) > until,
+                None => false,
+            };
+            if past_end {
                 return out;
             }
             counted += 1;
@@ -482,7 +497,9 @@ fn unroll(start: Wall, rule: &Rule, until: Option<i64>, last_day: i64, mut utc: 
             if day > last_day {
                 return out;
             }
-            out.push(wall);
+            if day >= first_day {
+                out.push(wall);
+            }
         }
     }
     out
@@ -503,7 +520,7 @@ pub fn appointments(text: &str, from: i64, to: i64, zones: &mut Zones) -> (Vec<A
     }
     let mut out = Vec::new();
     // Two days either side: enough for any zone's difference to UTC.
-    let last_day = to.div_euclid(86_400) + 2;
+    let days = (from.div_euclid(86_400) - 2, to.div_euclid(86_400) + 2);
     for event in &events {
         let Some(start) = &event.start else { continue };
         if event.cancelled || matches!(start, When::Date(_)) {
@@ -536,7 +553,7 @@ pub fn appointments(text: &str, from: i64, to: i64, zones: &mut Zones) -> (Vec<A
             Some(other) => Some(other.utc(zones)),
             None => None,
         };
-        let walls = unroll(start.wall(), &rule, until, last_day, |wall| at(&zone, wall, zones));
+        let walls = unroll(start.wall(), &rule, until, days, |wall| at(&zone, wall, zones));
         let except: Vec<i64> = event.except.iter().map(|w| w.utc(zones)).collect();
         for wall in walls {
             let begin = at(&zone, wall, zones);
@@ -549,6 +566,20 @@ pub fn appointments(text: &str, from: i64, to: i64, zones: &mut Zones) -> (Vec<A
     out.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.title.cmp(&b.title)));
     out.dedup();
     (out, shape)
+}
+
+/// An appointment's title for the island: "Termin" for one without, and one
+/// longer than `max` characters cut, so what stands after it still shows.
+pub fn short_title(title: &str, max: usize) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        return "Termin".into();
+    }
+    if title.chars().count() <= max {
+        return title.to_string();
+    }
+    let cut: String = title.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// What the folded island says about the appointments at `now`: the one
@@ -844,6 +875,25 @@ mod tests {
         assert_eq!(soon(&list, 10_000 + 299).map(|(_, m)| m), Some(0));
         assert_eq!(soon(&list, 10_000 + 300), None);
         assert_eq!(ahead(&list, 10_000 + 1800).map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Review"]);
+    }
+
+    #[test]
+    fn titles_for_the_island() {
+        assert_eq!(short_title("  ", 16), "Termin");
+        assert_eq!(short_title("Daily", 16), "Daily");
+        assert_eq!(short_title("Quartalsplanung Vertrieb und Marketing Nord", 16), "Quartalsplanung…");
+    }
+
+    #[test]
+    fn a_series_of_years_counts_from_its_start() {
+        // Daily since 2020, ending in 2026.
+        let ics = calendar(&format!(
+            "BEGIN:VEVENT\r\nUID:o\r\nSUMMARY:Alt\r\nDTSTART;{Z}:20200101T080000\r\nDTEND;{Z}:20200101T081500\r\n\
+             RRULE:FREQ=DAILY;COUNT=2536\r\nEND:VEVENT\r\n"
+        ));
+        // 2020-01-01 + 2535 days = 2026-12-10, the 2536th and last.
+        assert_eq!(read(&ics, utc(2026, 12, 10, 0, 0), utc(2026, 12, 11, 0, 0)), [("Alt".to_string(), utc(2026, 12, 10, 7, 0))]);
+        assert!(read(&ics, utc(2026, 12, 11, 0, 0), utc(2026, 12, 12, 0, 0)).is_empty());
     }
 
     #[test]

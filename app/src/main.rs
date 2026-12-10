@@ -1018,8 +1018,19 @@ fn wire_prefs(island: &Island) {
                         fetch_calendar(&ui);
                     }
                     None => {
-                        CAL_ERROR.set(Some("Kein Link in der Zwischenablage"));
+                        // Said for a few seconds, then the row is as before.
+                        const NONE: &str = "Kein Link in der Zwischenablage";
+                        CAL_ERROR.set(Some(NONE));
                         show_calendar(&ui);
+                        let weak = ui.as_weak();
+                        Timer::single_shot(Duration::from_secs(4), move || {
+                            if CAL_ERROR.get() == Some(NONE) {
+                                CAL_ERROR.set(None);
+                                if let Some(ui) = weak.upgrade() {
+                                    show_calendar(&ui);
+                                }
+                            }
+                        });
                     }
                 }
             });
@@ -1264,8 +1275,9 @@ fn show_calendar(ui: &Island) {
     let today = calendar::local(now).day;
     let (line, agenda, left) = APPOINTMENTS.with_borrow(|list| {
         let line = calendar::soon(list, now).map(|(a, minutes)| match minutes {
-            0 => format!("{} · jetzt", a.title),
-            m => format!("{} · in {m} min", a.title),
+            // The folded island is narrow: the title gives way to the minutes.
+            0 => format!("{} · jetzt", calendar::short_title(&a.title, 12)),
+            m => format!("{} · in {m} min", calendar::short_title(&a.title, 12)),
         });
         let today: Vec<&calendar::Appointment> =
             calendar::ahead(list, now).filter(|a| calendar::local(a.start).day == today).collect();
@@ -1276,7 +1288,7 @@ fn show_calendar(ui: &Island) {
                 let at = calendar::local(a.start);
                 AgendaItem {
                     time: format!("{:02}:{:02}", at.second / 3600, at.second / 60 % 60).into(),
-                    title: a.title.as_str().into(),
+                    title: calendar::short_title(&a.title, 60).into(),
                 }
             })
             .collect();
