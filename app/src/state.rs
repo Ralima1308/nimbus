@@ -312,11 +312,13 @@ impl Orb {
     }
 }
 
-/// What holds the island open with the keyboard.
+/// What holds the island open: the note and the settings with the keyboard,
+/// the introduction without it (issue #16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hold {
     Note,
     Settings,
+    Intro,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,6 +565,23 @@ impl Model {
 
     pub fn settings_open(&self) -> bool {
         self.holding == Some(Hold::Settings)
+    }
+
+    pub fn intro_open(&self) -> bool {
+        self.holding == Some(Hold::Intro)
+    }
+
+    /// The first start, or "Zeigen" in the settings: the island opens on the
+    /// introduction alone, in place of the note or the settings.
+    pub fn open_intro(&mut self) {
+        self.hold(Hold::Intro);
+    }
+
+    /// The introduction ends ("Fertig", "Überspringen", a click beside it).
+    pub fn close_intro(&mut self, now: Instant) {
+        if self.intro_open() {
+            self.let_go(now);
+        }
     }
 
     /// The note button or Ctrl+Alt+K: the island opens on the note, in place
@@ -2774,6 +2793,36 @@ mod tests {
         m.close_settings(now);
         assert!(!m.settings_open());
         assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_introduction_holds_the_island_open_and_a_notification_back() {
+        let now = Instant::now();
+        let mut m = listening();
+        m.open_intro();
+        assert!(m.intro_open());
+        assert_eq!(m.view(), View::Open);
+        m.mouse_entered();
+        m.mouse_left(now);
+        assert_eq!(m.view(), View::Open, "the pointer leaving does not end it");
+        m.on_notice(notice("mail", "Anna"), now);
+        assert!(m.notice().is_none());
+        m.close_settings(now);
+        assert!(m.intro_open(), "closing the settings leaves the introduction");
+        m.close_intro(now);
+        assert!(!m.intro_open());
+        assert_eq!(shown(&m), Some(("Anna", 0)));
+    }
+
+    #[test]
+    fn the_introduction_ends_folded_away_from_the_pointer() {
+        let now = Instant::now();
+        let mut m = Model::new();
+        m.open_settings();
+        m.open_intro();
+        assert!(m.intro_open() && !m.settings_open(), "it takes the settings' place");
+        m.close_intro(now);
+        assert_eq!(m.view(), View::Compact);
     }
 
     #[test]

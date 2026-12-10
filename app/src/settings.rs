@@ -64,6 +64,12 @@ fn path() -> PathBuf {
 
 /// The settings in a settings.json's text. Anything missing or unreadable
 /// keeps its default.
+/// Whether settings.json is there. The first start writes it, so the
+/// introduction comes once, also when the log has started afresh since.
+pub fn exists() -> bool {
+    path().exists()
+}
+
 pub fn parse(text: &str) -> Settings {
     let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let defaults = Settings::default();

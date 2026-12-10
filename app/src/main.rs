@@ -87,6 +87,9 @@ thread_local! {
     /// Wakes the model at its next deadline: one single-shot timer, so an
     /// island with nothing pending asks for no wake-ups at all.
     static WAKE: Timer = Timer::default();
+    /// The introduction's cards in their order, and which one stands.
+    static INTRO_CARDS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static INTRO_AT: Cell<usize> = const { Cell::new(0) };
     /// The clock counts 24 hours, as the settings say.
     static CLOCK24: Cell<bool> = const { Cell::new(true) };
     /// The settings as loaded and changed since.
@@ -704,6 +707,7 @@ fn sync_note(ui: &Island) {
         ui.global::<Prefs>().invoke_cancel_record();
     }
     ui.set_settings(settings);
+    ui.set_intro(MODEL.with_borrow(|m| m.intro_open()));
     let open = note || settings;
     if open != NOTE_KEYS.get() {
         NOTE_KEYS.set(open);
@@ -878,6 +882,14 @@ fn toggle_note(ui: &Island) {
 
 /// The settings in the island (`Prefs`), wired once at the start.
 fn wire_prefs(island: &Island) {
+    island.global::<Prefs>().on_intro_show({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                show_intro(&ui);
+            }
+        }
+    });
             let window = island.global::<Prefs>();
             window.set_clock24(CLOCK24.get());
             CONFIG.with_borrow(|c| {
@@ -1202,6 +1214,62 @@ fn show_settings(ui: &Island, toggle: bool) {
     DND_CARD.set(Some(false));
     act(ui, |m, _| {
         m.open_settings();
+        vec![]
+    });
+}
+
+/// The introduction (issue #16): on the first start, and from "Zeigen" in
+/// the settings. The agents' card only when one of them is on this machine.
+fn show_intro(ui: &Island) {
+    let mut cards = vec![0, 1, 2, 3, 4];
+    if agents::ALL.iter().any(|a| a.found()) {
+        cards.push(5);
+    }
+    cards.push(6);
+    INTRO_CARDS.set(cards);
+    INTRO_AT.set(0);
+    let keys = CONFIG.with_borrow(|c| c.search_key.label());
+    ui.set_intro_key_text(keys.clone().into());
+    let keys: Vec<slint::SharedString> = keys.split(" + ").map(Into::into).collect();
+    ui.set_intro_keys(ModelRc::new(VecModel::from(keys)));
+    if MODEL.with_borrow(|m| m.settings_open()) {
+        PREVIEW.set(None);
+        ui.global::<Prefs>().set_preview_open(false);
+    }
+    DND_CARD.set(Some(false));
+    log::line("introduction shown");
+    show_intro_card(ui);
+    act(ui, |m, _| {
+        m.open_intro();
+        vec![]
+    });
+}
+
+fn show_intro_card(ui: &Island) {
+    let at = INTRO_AT.get();
+    INTRO_CARDS.with_borrow(|cards| {
+        ui.set_intro_count(cards.len() as i32);
+        ui.set_intro_card(cards.get(at).copied().unwrap_or(0));
+    });
+    ui.set_intro_at(at as i32);
+    ui.set_intro_time(clock::now(CLOCK24.get()).0.into());
+}
+
+/// "Weiter", and "Fertig" on the last card.
+fn intro_next(ui: &Island) {
+    let at = INTRO_AT.get() + 1;
+    if at >= INTRO_CARDS.with_borrow(Vec::len) {
+        end_intro(ui);
+    } else {
+        INTRO_AT.set(at);
+        show_intro_card(ui);
+    }
+}
+
+/// Finished, skipped or clicked away: it does not come back by itself.
+fn end_intro(ui: &Island) {
+    act(ui, |m, now| {
+        m.close_intro(now);
         vec![]
     });
 }
@@ -2199,6 +2267,9 @@ fn package_identity() -> Option<String> {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    // Before anything logs: a Nimbus that never ran here has neither its log
+    // nor its settings. Updates and uninstalling keep both.
+    let first_start = !log::exists() && !settings::exists();
     // One Nimbus per session: started again, the running one shows itself.
     let Some(first) = instance::claim() else {
         log::line("started again: the running Nimbus shows itself, this one quits");
@@ -2225,6 +2296,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // The relay the agents' hooks run, beside its folder's other files.
     agents::ensure_relay();
     let loaded = settings::load();
+    if first_start {
+        // Written now, the introduction comes once, also should the log
+        // start afresh later.
+        settings::save(&loaded);
+    }
     CLOCK24.set(loaded.clock24);
     CONFIG.set(loaded);
     sync_notice_filter();
@@ -2247,6 +2323,31 @@ fn main() -> Result<(), slint::PlatformError> {
                 fetch_calendar(&ui);
             }
         })
+    });
+    if first_start {
+        // A moment after the start, once Windows has settled.
+        let weak = island.as_weak();
+        Timer::single_shot(Duration::from_secs(2), move || {
+            if let Some(ui) = weak.upgrade() {
+                show_intro(&ui);
+            }
+        });
+    }
+    island.on_intro_next({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                intro_next(&ui);
+            }
+        }
+    });
+    island.on_intro_skip({
+        let weak = island.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                end_intro(&ui);
+            }
+        }
     });
     let weak_tray = island.as_weak();
     tray::start(move |action| {
@@ -2557,6 +2658,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         vec![]
                     });
                 }
+            }
+            // The introduction ends on a click beside the island.
+            if !inside && (pressed(VK_LBUTTON) || pressed(VK_RBUTTON)) && MODEL.with_borrow(|m| m.intro_open()) {
+                end_intro(&ui);
             }
             if inside == over.get() {
                 return;
