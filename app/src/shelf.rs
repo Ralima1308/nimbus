@@ -48,14 +48,6 @@ impl Shelf {
         self.items.retain(|p| p != path);
         self.items.len() != before
     }
-
-    /// Lets go of the files `exists` no longer finds (moved, deleted).
-    /// True when one went.
-    pub fn forget_gone(&mut self, exists: impl Fn(&Path) -> bool) -> bool {
-        let before = self.items.len();
-        self.items.retain(|p| exists(p));
-        self.items.len() != before
-    }
 }
 
 /// The name a parked file shows: its file name, a drive as it is ("D:\").
@@ -113,16 +105,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_taken_or_gone_leaves_the_shelf() {
+    fn a_file_taken_leaves_the_shelf() {
         let mut shelf = Shelf::default();
         shelf.park(p(r"C:\a.pdf"));
         shelf.park(p(r"C:\b.png"));
         shelf.park(p(r"C:\c.zip"));
         assert!(shelf.take(&p(r"C:\b.png")));
         assert!(!shelf.take(&p(r"C:\b.png")));
-        assert!(shelf.forget_gone(|f| f != p(r"C:\a.pdf")));
-        assert!(!shelf.forget_gone(|_| true));
-        assert_eq!(shelf.items(), [p(r"C:\c.zip")]);
+        assert_eq!(shelf.items(), [p(r"C:\a.pdf"), p(r"C:\c.zip")]);
     }
 
     #[test]

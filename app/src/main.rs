@@ -498,6 +498,28 @@ fn expect_files(ui: &Island) {
     });
 }
 
+/// A parked file moved or deleted since leaves the shelf as the island opens.
+/// Looked for on a thread of its own: a file on a share out of reach keeps
+/// Windows waiting for seconds.
+fn forget_gone(ui: &Island) {
+    let parked: Vec<std::path::PathBuf> = SHELF.with_borrow(|s| s.items().to_vec());
+    if parked.is_empty() {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let gone: Vec<std::path::PathBuf> = parked.into_iter().filter(|p| !p.exists()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            for path in &gone {
+                unpark(&ui, path);
+            }
+        });
+    });
+}
+
 /// Takes `path` off the shelf.
 fn unpark(ui: &Island, path: &std::path::Path) {
     if SHELF.with_borrow_mut(|s| s.take(path)) {
@@ -2381,10 +2403,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 MODEL.with_borrow_mut(|m| if inside { m.mouse_entered() } else { m.mouse_left(Instant::now()) });
                 apply(&ui);
             }
-            // A parked file moved or deleted since leaves the shelf as the
-            // island opens.
-            if inside && SHELF.with_borrow_mut(|s| s.forget_gone(|p| p.exists())) {
-                show_shelf(&ui);
+            if inside {
+                forget_gone(&ui);
             }
             ui.window().with_winit_window(|w| {
                 let _ = w.set_cursor_hittest(inside);
