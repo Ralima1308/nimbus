@@ -565,7 +565,7 @@ fn wire_shelf(ui: &Island) {
 /// runs on this thread, the pointer poll does not), so the island lets the
 /// pointer through for the time of it: else it would take the drop meant
 /// for what lies under it. Dropped somewhere, the file leaves the shelf (the
-/// owner, 2026-12-08); it stays where it lies, only a copy is offered.
+/// owner, 2026-12-08); moved or copied as Explorer would (shelf::drag_out).
 fn drag_out(ui: &Island, path: &std::path::Path) {
     use slint::platform::{PointerEventButton, WindowEvent};
     ui.window().with_winit_window(|w| {

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop};
 use windows::core::HSTRING;
 
@@ -65,16 +65,22 @@ pub fn name(path: &Path) -> String {
 
 /// Drags the file at `path` from the island until the button goes up.
 /// Blocks meanwhile (the shell's drag loop runs on this thread, and nothing
-/// else of Nimbus does): true when it was dropped somewhere. Only a copy is
-/// offered, so a drop never takes the file away from where it lies.
+/// else of Nimbus does): true when it was dropped somewhere.
+///
+/// It goes as a file dragged in Explorer goes (the owner, 2026-12-10): moved
+/// onto the same drive, copied onto another; the drop's target decides, as
+/// Explorer's does. Explorer moves it itself and then tells of no effect, so
+/// a file no longer there was dropped too. Nimbus never deletes a file: a
+/// target that only says "moved" leaves the original where it lies.
 pub fn drag_out(hwnd: isize, path: &Path) -> Result<bool, String> {
-    unsafe {
+    let effect = unsafe {
         let item: IShellItem =
             SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).map_err(|e| e.to_string())?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).map_err(|e| e.to_string())?;
-        let effect = SHDoDragDrop(Some(HWND(hwnd as *mut _)), &data, None, DROPEFFECT_COPY).map_err(|e| e.to_string())?;
-        Ok(effect != DROPEFFECT_NONE)
-    }
+        SHDoDragDrop(Some(HWND(hwnd as *mut _)), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE)
+            .map_err(|e| e.to_string())?
+    };
+    Ok(effect != DROPEFFECT_NONE || !path.exists())
 }
 
 #[cfg(test)]
