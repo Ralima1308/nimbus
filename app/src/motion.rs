@@ -318,8 +318,9 @@ pub fn cards(before: Option<&Place>, after: &Place, open: bool) -> Motion {
 /// (the owner, 2026-12-10: no longer out of the island, the drop and its
 /// neck went with it). It comes up fading in from a little smaller and
 /// goes fading out, a little smaller again.
-pub const BAR_W: f32 = 560.0;
-pub const BAR_H: f32 = 44.0;
+/// A little larger than the bar under the island was (the owner, 2026-12-10).
+pub const BAR_W: f32 = 660.0;
+pub const BAR_H: f32 = 54.0;
 /// How long coming up and going take.
 pub const BAR_OPEN_MS: f32 = 200.0;
 pub const BAR_CLOSE_MS: f32 = 140.0;

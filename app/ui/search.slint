@@ -28,8 +28,8 @@ component Hit inherits Rectangle {
     callback clicked();
     property <bool> best: root.line.kind == 0;
     height: root.best ? 52px : 40px;
-    // Concentric with the body's 22 px corners, 6 px in.
-    border-radius: root.best ? 16px : 12px;
+    // Concentric with the body's 27 px corners, 6 px in.
+    border-radius: root.best ? 21px : 12px;
     background: root.picked ? #3b9eff29 : transparent;
     Rectangle {
         x: 12px;
@@ -119,7 +119,7 @@ export component SearchWindow inherits Window {
     height: 600px;
     title: "Nimbus-Suche";
 
-    // The capsule's place and size (its height 44 at rest), and the list's
+    // The capsule's place and size (its height 54 at rest), and the list's
     // height under it, as they move.
     in property <length> bar-top;
     in property <length> bar-w;
@@ -151,7 +151,7 @@ export component SearchWindow inherits Window {
         y: root.bar-top;
         width: root.bar-w;
         height: root.bar-h + root.list-h;
-        border-radius: min(self.height / 2, 22px);
+        border-radius: min(self.height / 2, 27px);
         background: black;
         opacity: root.shown;
         // The island's key line.
@@ -162,10 +162,10 @@ export component SearchWindow inherits Window {
             y: 0;
             height: root.bar-h;
             Path {
-                x: 18px;
-                y: (parent.height - 16px) / 2;
-                width: 16px;
-                height: 16px;
+                x: 20px;
+                y: (parent.height - 19px) / 2;
+                width: 19px;
+                height: 19px;
                 viewbox-width: 16;
                 viewbox-height: 16;
                 // magnifyingglass: the handle as heavy as the ring, round ends.
@@ -175,17 +175,17 @@ export component SearchWindow inherits Window {
                 stroke-line-cap: round;
             }
             if field.text == "" : Text {
-                x: 46px;
-                width: parent.width - 64px;
+                x: 52px;
+                width: parent.width - 72px;
                 height: parent.height;
                 text: "Suchen";
                 color: #6b7079;
-                font-size: 16px;
+                font-size: 19px;
                 vertical-alignment: center;
             }
             FocusScope {
-                x: 46px;
-                width: parent.width - 64px;
+                x: 52px;
+                width: parent.width - 72px;
                 height: parent.height;
                 // Before the field, which would take Up, Down and Enter itself.
                 capture-key-pressed(event) => {
@@ -213,7 +213,7 @@ export component SearchWindow inherits Window {
                     text <=> root.query;
                     color: #f5f6f8;
                     selection-background-color: #3b9eff66;
-                    font-size: 16px;
+                    font-size: 19px;
                     vertical-alignment: center;
                     single-line: true;
                     edited => { root.edited(); }
