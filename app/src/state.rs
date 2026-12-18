@@ -40,12 +40,18 @@ pub const BACK_FOR: Duration = Duration::from_secs(6);
 
 /// Whether the owner is away: `AWAY_AFTER` without keyboard or mouse while
 /// no call runs and nothing fills the screen (a video or a call is watched or
-/// listened to without a key). A locked session counts the same way: telling
-/// a lock by a missing foreground window failed both ways on the laptop
-/// (2026-11-19: locked, Windows still named one; unlocking, it named none for
-/// a moment, and Nimbus fell asleep again a second after waking).
-pub fn is_away(idle: Duration, call: bool, full_screen: bool) -> bool {
-    idle >= AWAY_AFTER && !call && !full_screen
+/// listened to without a key), or at once while the session is locked.
+/// Telling a lock by a missing foreground window failed both ways on the
+/// laptop (2026-11-19: locked, Windows still named one; unlocking, it named
+/// none for a moment, and Nimbus fell asleep again a second after waking), so
+/// `locked` comes from the session's own lock flag (main.rs).
+///
+/// At once, because a working or waiting orb asks for a frame each tick: with
+/// the screens off after a lock, no refresh paces those frames, and the
+/// compositor drew them flat out on a full core in turbo, the fan loud
+/// (the owner's work laptop, 2026-12-18). Asleep, the orb stands still.
+pub fn is_away(idle: Duration, call: bool, full_screen: bool, locked: bool) -> bool {
+    locked || (idle >= AWAY_AFTER && !call && !full_screen)
 }
 
 /// What happened while the owner was away.
@@ -2556,10 +2562,16 @@ mod tests {
 
     #[test]
     fn away_after_five_quiet_minutes() {
-        assert!(!is_away(AWAY_AFTER - Duration::from_secs(1), false, false));
-        assert!(is_away(AWAY_AFTER, false, false));
-        assert!(!is_away(AWAY_AFTER * 3, true, false), "in a call");
-        assert!(!is_away(AWAY_AFTER * 3, false, true), "a full-screen video");
+        assert!(!is_away(AWAY_AFTER - Duration::from_secs(1), false, false, false));
+        assert!(is_away(AWAY_AFTER, false, false, false));
+        assert!(!is_away(AWAY_AFTER * 3, true, false, false), "in a call");
+        assert!(!is_away(AWAY_AFTER * 3, false, true, false), "a full-screen video");
+    }
+
+    #[test]
+    fn away_at_once_when_locked() {
+        assert!(is_away(Duration::ZERO, false, false, true));
+        assert!(is_away(Duration::ZERO, true, true, true), "nobody sees the island behind the lock screen");
     }
 
     #[test]
