@@ -59,6 +59,10 @@ component Orb inherits Rectangle {
     in property <bool> asleep;
     property <float> glance: sin(max(0, 1 - (root.glances - root.glance-run)) * 180deg);
     property <float> sleep: root.asleep ? 1 : 0;
+    // Asleep, the working arc and the waiting pulse stand still too: their
+    // animation-tick() asks for a frame each tick, and behind a lock screen
+    // with the screens off nothing paces those frames (state.rs, is_away).
+    property <bool> calm: root.still || root.asleep;
     animate sleep { duration: root.still ? 0ms : 600ms; easing: ease-in-out; }
     // Asleep, half as bright (the island multiplies its own opacity by it)
     // and 15 % smaller: the core and every ring take `shrink`.
@@ -120,7 +124,7 @@ component Orb inherits Rectangle {
     // pieces over 200 deg, each a little more opaque (squared, so the fade
     // runs out softly), butt ends overlapping by half a degree so no seam
     // shows; only the head has a round cap.
-    property <angle> spin: root.still ? -90deg : mod(animation-tick() / 1ms, 1300) / 1300 * 360deg;
+    property <angle> spin: root.calm ? -90deg : mod(animation-tick() / 1ms, 1300) / 1300 * 360deg;
     if root.state == OrbState.working || root.arc-on > 0 : Rectangle {
         width: root.width * root.swell;
         height: root.height * root.swell;
@@ -152,7 +156,7 @@ component Orb inherits Rectangle {
 
     // Waiting for you: an amber ring pulses.
     if root.state == OrbState.waiting || root.amber-on > 0 : Rectangle {
-        property <float> pulse: root.still ? 1 : (1 - cos(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg)) / 2;
+        property <float> pulse: root.calm ? 1 : (1 - cos(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg)) / 2;
         width: root.width * 0.86 * root.swell;
         height: self.width;
         border-radius: self.width / 2;

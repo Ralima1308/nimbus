@@ -1864,6 +1864,29 @@ fn game_in_front() -> bool {
     }
 }
 
+/// Whether this session is locked, from its own lock flag (Windows 8 and
+/// later; Windows 7 had it the wrong way round). Unknown counts as unlocked.
+fn session_locked() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW,
+        WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut buffer: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let mut bytes = 0u32;
+    let read = unsafe {
+        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes)
+    };
+    if read == 0 || buffer.is_null() {
+        return false;
+    }
+    let locked = (bytes as usize) >= size_of::<WTSINFOEXW>() && {
+        let info = unsafe { &*(buffer as *const WTSINFOEXW) };
+        info.Level == 1 && unsafe { info.Data.WTSInfoExLevel1.SessionFlags } as u32 == WTS_SESSIONSTATE_LOCK
+    };
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    locked
+}
+
 /// The window in front fills the island's screen and is no Remote Desktop.
 fn full_screen_in_front() -> bool {
     use windows_sys::Win32::Foundation::RECT;
@@ -2586,7 +2609,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     Duration::ZERO
                 };
                 let call = MODEL.with_borrow(|m| !m.capture().mic.is_empty() || !m.capture().cam.is_empty());
-                let away = state::is_away(idle, call, now_game);
+                let away = state::is_away(idle, call, now_game, session_locked());
                 if MODEL.with_borrow(|m| m.away()) != away {
                     log::line(if away { "away: Nimbus sleeps" } else { "back" });
                     MODEL.with_borrow_mut(|m| m.set_away(away, Instant::now()));
